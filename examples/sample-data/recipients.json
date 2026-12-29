@@ -1,0 +1,47 @@
+{
+  "crm_contact": {
+    "first_name": "Avery",
+    "last_name": "Chen",
+    "company": "Northwind Dental",
+    "mail_address_line1": "1840 Maple Avenue",
+    "mail_city": "Portland",
+    "mail_state": "OR",
+    "mail_zip": "97205",
+    "metadata": {
+      "crm_contact_id": "crm-10041",
+      "lead_source": "website-form"
+    }
+  },
+  "list": [
+    {
+      "first_name": "Avery",
+      "last_name": "Chen",
+      "company": "Northwind Dental",
+      "mail_address_line1": "1840 Maple Avenue",
+      "mail_city": "Portland",
+      "mail_state": "OR",
+      "mail_zip": "97205",
+      "metadata": { "crm_contact_id": "crm-10041" }
+    },
+    {
+      "first_name": "Jordan",
+      "last_name": "Patel",
+      "company": "Harbor Pine Cafe",
+      "mail_address_line1": "92 Cedar Street",
+      "mail_address_line2": "Suite 4",
+      "mail_city": "Portland",
+      "mail_state": "OR",
+      "mail_zip": "97214",
+      "metadata": { "crm_contact_id": "crm-10042" }
+    },
+    {
+      "first_name": "Sam",
+      "last_name": "Nguyen",
+      "mail_address_line1": "410 Oak Street",
+      "mail_city": "Seattle",
+      "mail_state": "WA",
+      "mail_zip": "98101",
+      "metadata": { "crm_contact_id": "crm-10043" }
+    }
+  ]
+}
