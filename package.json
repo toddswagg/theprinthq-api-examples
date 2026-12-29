@@ -1,0 +1,25 @@
+{
+  "name": "theprinthq-api-examples",
+  "version": "1.0.0",
+  "description": "Developer examples for the ThePrintHQ direct mail API",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node tests/run.mjs",
+    "generate:postman": "node scripts/generate-postman.mjs",
+    "example:quickstart": "node examples/node/quickstart.js",
+    "example:crm": "node examples/node/send-one-piece.js",
+    "example:list": "node examples/node/mail-a-list.js",
+    "example:addresses": "node examples/node/check-addresses.js",
+    "example:track": "node examples/node/track-delivery.js",
+    "example:webhooks": "node examples/node/webhooks.js"
+  },
+  "devDependencies": {
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1"
+  }
+}
