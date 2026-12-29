@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Create a webhook and send a test event. Verify signatures with examples/*/webhooks.
+# Create a webhook, send a test event, then delete it unless PRINTHQ_KEEP_WEBHOOK=true.
 set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=lib.sh
@@ -19,7 +19,14 @@ CREATED="$(api POST /v1/webhooks "{
     \"recipient.failed\"
   ]
 }")"
-printf '%s\n' "$CREATED" | python3 -m json.tool
-WEBHOOK_ID="$(printf '%s' "$CREATED" | json_get id)"
-api POST "/v1/webhooks/${WEBHOOK_ID}/test" | python3 -m json.tool
+printf '%s\n' "$CREATED" | print_json
+WEBHOOK_ID="$(json_get "$CREATED" id)"
+api POST "/v1/webhooks/${WEBHOOK_ID}/test" | print_json
 echo "Store the signing secret. Verify PrintHQ-Signature over timestamp.raw_body with HMAC-SHA256."
+echo "webhook.test events have no id."
+if [[ "${PRINTHQ_KEEP_WEBHOOK:-}" == "true" ]]; then
+  echo "Kept webhook ${WEBHOOK_ID}. Delete it later with DELETE /v1/webhooks/${WEBHOOK_ID}"
+  exit 0
+fi
+api DELETE "/v1/webhooks/${WEBHOOK_ID}" >/dev/null
+echo "Deleted webhook ${WEBHOOK_ID}."

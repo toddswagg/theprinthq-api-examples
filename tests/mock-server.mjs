@@ -7,6 +7,11 @@ function json(res, status, body) {
   res.end(payload);
 }
 
+function empty(res, status) {
+  res.writeHead(status);
+  res.end();
+}
+
 function readBody(req) {
   return new Promise((resolve) => {
     const chunks = [];
@@ -19,6 +24,12 @@ function id(prefix) {
   return `${prefix}_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
 }
 
+function searchRows(rows, query) {
+  const search = (query.search || "").toLowerCase();
+  if (!search) return rows;
+  return rows.filter((row) => String(row.name || "").toLowerCase().includes(search));
+}
+
 export function startMockServer() {
   const requests = [];
   const state = {
@@ -26,6 +37,7 @@ export function startMockServer() {
     templates: new Map(),
     orders: new Map(),
     proofs: new Map(),
+    latestProofByOrder: new Map(),
     audiences: new Map(),
     recipients: new Map(),
     webhooks: new Map(),
@@ -67,6 +79,7 @@ export function startMockServer() {
 
     const { method } = req;
     const path = url.pathname;
+    const query = Object.fromEntries(url.searchParams.entries());
 
     if (method === "GET" && path === "/v1/account") {
       json(res, 200, { id: "acc_sample", name: "Northwind Dental", mode: "test", checks_new_designs: false });
@@ -81,15 +94,43 @@ export function startMockServer() {
       json(res, 201, state.sender);
       return;
     }
+    if (method === "GET" && path === "/v1/templates") {
+      json(res, 200, {
+        data: searchRows([...state.templates.values()], query),
+        next_url: null,
+        previous_url: null,
+      });
+      return;
+    }
     if (method === "POST" && path === "/v1/templates") {
+      const name = body?.name || "";
+      const clash = [...state.templates.values()].find(
+        (row) => String(row.name || "").toLowerCase() === name.toLowerCase(),
+      );
+      if (clash) {
+        json(res, 409, {
+          title: "Conflict",
+          status: 409,
+          detail: "A template with that name already exists.",
+          code: "template_name_taken",
+        });
+        return;
+      }
       const template = { id: id("tmpl"), object: "template", piece_type: body?.piece_type || "postcard", ...body };
       state.templates.set(template.id, template);
       json(res, 201, template);
       return;
     }
-    const templateGet = path.match(/^\/v1\/templates\/([^/]+)$/);
-    if (method === "GET" && templateGet) {
-      json(res, 200, state.templates.get(templateGet[1]) || { id: templateGet[1], object: "template", name: "Saved template" });
+    const templateOne = path.match(/^\/v1\/templates\/([^/]+)$/);
+    if (method === "GET" && templateOne) {
+      json(res, 200, state.templates.get(templateOne[1]) || { id: templateOne[1], object: "template", name: "Saved template" });
+      return;
+    }
+    if (method === "PATCH" && templateOne) {
+      const current = state.templates.get(templateOne[1]) || { id: templateOne[1], object: "template" };
+      const updated = { ...current, ...body };
+      state.templates.set(updated.id, updated);
+      json(res, 200, updated);
       return;
     }
     if (method === "GET" && path === "/v1/templates/design_prompts") {
@@ -99,11 +140,10 @@ export function startMockServer() {
     if (method === "POST" && path === "/v1/orders") {
       const orderId = id("ord");
       const recipientId = id("rcp");
-      const status = body?.records ? "paid" : "draft";
       const order = {
         id: orderId,
         object: "order",
-        status,
+        status: body?.records ? "paid" : "draft",
         description: body?.description,
         front_template_id: body?.front_template_id,
         mail_class: body?.mail_class,
@@ -118,10 +158,15 @@ export function startMockServer() {
         order_id: orderId,
         status: "pending",
         first_name: body?.to?.first_name || body?.records?.[0]?.first_name || "Avery",
+        mail_date: "2026-12-30",
         tracking: { status: "pending" },
       };
       state.orders.set(orderId, order);
       state.recipients.set(recipientId, recipient);
+      if (body?.to) {
+        json(res, 201, recipient);
+        return;
+      }
       json(res, 201, order);
       return;
     }
@@ -131,19 +176,50 @@ export function startMockServer() {
     }
     const orderGet = path.match(/^\/v1\/orders\/([^/]+)$/);
     if (method === "GET" && orderGet) {
-      json(res, 200, state.orders.get(orderGet[1]) || { id: orderGet[1], object: "order", status: "paid" });
+      const order = state.orders.get(orderGet[1]);
+      if (!order) {
+        json(res, 404, { title: "Not Found", status: 404, code: "not_found" });
+        return;
+      }
+      json(res, 200, order);
       return;
     }
     const orderRecipients = path.match(/^\/v1\/orders\/([^/]+)\/recipients$/);
     if (method === "GET" && orderRecipients) {
+      if (!state.orders.has(orderRecipients[1])) {
+        json(res, 404, { title: "Not Found", status: 404, code: "not_found" });
+        return;
+      }
       const rows = [...state.recipients.values()].filter((row) => row.order_id === orderRecipients[1]);
       json(res, 200, { data: rows, next_url: null, previous_url: null });
       return;
     }
+    const latestProof = path.match(/^\/v1\/orders\/([^/]+)\/proofs\/latest$/);
+    if (method === "GET" && latestProof) {
+      const proofId = state.latestProofByOrder.get(latestProof[1]);
+      json(res, 200, proofId ? state.proofs.get(proofId) : null);
+      return;
+    }
     const orderProofs = path.match(/^\/v1\/orders\/([^/]+)\/proofs$/);
     if (method === "POST" && orderProofs) {
-      const proof = { id: id("prf"), object: "proof", status: "processing", order_id: orderProofs[1] };
+      const previousId = state.latestProofByOrder.get(orderProofs[1]);
+      if (previousId) {
+        const previous = state.proofs.get(previousId);
+        if (previous?.status === "processing") {
+          previous.status = "failed";
+          previous.issues = [{ severity: "error", message: "A newer proof of this order was requested" }];
+        }
+      }
+      const proof = {
+        id: id("prf"),
+        object: "proof",
+        status: "processing",
+        order_id: orderProofs[1],
+        outdated: false,
+        issues: [],
+      };
       state.proofs.set(proof.id, proof);
+      state.latestProofByOrder.set(orderProofs[1], proof.id);
       const order = state.orders.get(orderProofs[1]);
       if (order) order.status = "proofs_ready";
       json(res, 202, proof);
@@ -151,13 +227,24 @@ export function startMockServer() {
     }
     const proofGet = path.match(/^\/v1\/proofs\/([^/]+)$/);
     if (method === "GET" && proofGet) {
-      const proof = state.proofs.get(proofGet[1]) || { id: proofGet[1], object: "proof" };
-      proof.status = "completed";
+      const proof = state.proofs.get(proofGet[1]) || { id: proofGet[1], object: "proof", issues: [] };
+      if (proof.status === "processing") proof.status = "completed";
       json(res, 200, proof);
       return;
     }
     const orderQuote = path.match(/^\/v1\/orders\/([^/]+)\/quote$/);
     if (method === "GET" && orderQuote) {
+      const proofId = state.latestProofByOrder.get(orderQuote[1]);
+      const proof = proofId ? state.proofs.get(proofId) : null;
+      if (!proof || proof.status !== "completed") {
+        json(res, 409, {
+          title: "Conflict",
+          status: 409,
+          detail: "The order needs a finished proof of its current design.",
+          code: "order_invalid_state",
+        });
+        return;
+      }
       json(res, 200, {
         quantity: 3,
         unit_price_cents: 0,
@@ -174,6 +261,14 @@ export function startMockServer() {
       json(res, 200, order);
       return;
     }
+    if (method === "GET" && path === "/v1/audiences") {
+      json(res, 200, {
+        data: searchRows([...state.audiences.values()], query),
+        next_url: null,
+        previous_url: null,
+      });
+      return;
+    }
     if (method === "POST" && path === "/v1/audiences") {
       const audience = {
         id: id("aud"),
@@ -187,6 +282,11 @@ export function startMockServer() {
       json(res, 201, audience);
       return;
     }
+    const audienceGet = path.match(/^\/v1\/audiences\/([^/]+)$/);
+    if (method === "GET" && audienceGet) {
+      json(res, 200, state.audiences.get(audienceGet[1]) || { id: audienceGet[1], object: "audience" });
+      return;
+    }
     const audienceContacts = path.match(/^\/v1\/audiences\/([^/]+)\/contacts$/);
     if (method === "POST" && audienceContacts) {
       const audience = state.audiences.get(audienceContacts[1]);
@@ -197,9 +297,9 @@ export function startMockServer() {
         ...row,
       }));
       if (audience) {
-        audience.contacts = contacts;
-        audience.counts.total = contacts.length;
-        audience.counts.pending = contacts.length;
+        audience.contacts = [...(audience.contacts || []), ...contacts];
+        audience.counts.total = audience.contacts.length;
+        audience.counts.pending = audience.contacts.length;
       }
       json(res, 201, { data: contacts });
       return;
@@ -211,23 +311,23 @@ export function startMockServer() {
     }
     const validationQuote = path.match(/^\/v1\/audiences\/([^/]+)\/validation_quote$/);
     if (method === "GET" && validationQuote) {
-      json(res, 200, { mailing_pending: 4, mailing_charge_cents: 0, total_charge_cents: 0 });
+      json(res, 200, { mailing_pending: 3, mailing_charge_cents: 0, total_charge_cents: 0 });
       return;
     }
     const validate = path.match(/^\/v1\/audiences\/([^/]+)\/validate$/);
     if (method === "POST" && validate) {
-      const audience = state.audiences.get(validate[1]) || { id: validate[1] };
+      const audience = state.audiences.get(validate[1]) || { id: validate[1], contacts: [] };
       audience.validation_state = "completed";
       for (const contact of audience.contacts || []) {
-        contact.validation_status = contact.mail_zip === "00000" ? "undeliverable" : "deliverable";
+        contact.validation_status = "deliverable";
       }
       audience.counts = {
         total: (audience.contacts || []).length,
         pending: 0,
-        deliverable: (audience.contacts || []).filter((c) => c.validation_status === "deliverable").length,
+        deliverable: (audience.contacts || []).length,
         corrected: 0,
-        undeliverable: (audience.contacts || []).filter((c) => c.validation_status === "undeliverable").length,
-        mailable: (audience.contacts || []).filter((c) => c.validation_status !== "undeliverable").length,
+        undeliverable: 0,
+        mailable: (audience.contacts || []).length,
       };
       json(res, 200, audience);
       return;
@@ -255,9 +355,20 @@ export function startMockServer() {
       json(res, 201, webhook);
       return;
     }
+    const webhookOne = path.match(/^\/v1\/webhooks\/([^/]+)$/);
+    if (method === "DELETE" && webhookOne) {
+      state.webhooks.delete(webhookOne[1]);
+      empty(res, 204);
+      return;
+    }
     const webhookTest = path.match(/^\/v1\/webhooks\/([^/]+)\/test$/);
     if (method === "POST" && webhookTest) {
-      json(res, 200, { id: id("evt"), event: "webhook.test" });
+      json(res, 202, {
+        id: id("whd"),
+        object: "webhook_delivery",
+        event_type: "webhook.test",
+        attempts: 0,
+      });
       return;
     }
 
@@ -272,6 +383,7 @@ export function startMockServer() {
         port,
         baseUrl: `http://127.0.0.1:${port}`,
         requests,
+        state,
         close: () => new Promise((done) => server.close(done)),
       });
     });

@@ -3,14 +3,17 @@
 #   PRINTHQ_WEBHOOK_SECRET=... PRINTHQ_TIMESTAMP=... PRINTHQ_SIGNATURE=... ./verify-webhook.sh body.json
 set -euo pipefail
 
-if [[ -z "${PRINTHQ_WEBHOOK_SECRET:-}" || -z "${PRINTHQ_TIMESTAMP:-}" || -z "${PRINTHQ_SIGNATURE:-}" ]]; then
-  echo "Set PRINTHQ_WEBHOOK_SECRET, PRINTHQ_TIMESTAMP and PRINTHQ_SIGNATURE." >&2
+die() {
+  echo "$*" >&2
   exit 1
+}
+
+if [[ -z "${PRINTHQ_WEBHOOK_SECRET:-}" || -z "${PRINTHQ_TIMESTAMP:-}" || -z "${PRINTHQ_SIGNATURE:-}" ]]; then
+  die "Set PRINTHQ_WEBHOOK_SECRET, PRINTHQ_TIMESTAMP and PRINTHQ_SIGNATURE."
 fi
 BODY_FILE="${1:-}"
 if [[ -z "$BODY_FILE" ]]; then
-  echo "Pass the raw body file." >&2
-  exit 1
+  die "Pass the raw body file."
 fi
 
 python3 - "$BODY_FILE" <<'PY'

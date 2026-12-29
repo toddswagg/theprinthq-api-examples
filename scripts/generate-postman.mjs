@@ -265,24 +265,95 @@ function gettingStarted() {
           is_default: true,
         },
       ),
-      mk(
-        "4. Create a postcard template",
-        "POST",
-        "/v1/templates",
-        "Creates a sample front. Check a real design with POST /v1/templates/preflight before the first live order.",
-        {
-          name: "Northwind welcome postcard",
-          piece_type: "postcard",
-          size: "4.25x5.5",
-          side: "front",
-          document: postcard,
+      {
+        name: "4. Find the sample postcard template",
+        request: {
+          method: "GET",
+          header: [{ key: "Accept", value: "application/json" }],
+          url: {
+            raw: "{{baseUrl}}/v1/templates?search=Northwind%20welcome%20postcard&limit=100",
+            host: ["{{baseUrl}}"],
+            path: ["v1", "templates"],
+            query: [
+              { key: "search", value: "Northwind welcome postcard" },
+              { key: "limit", value: "100" },
+            ],
+          },
+          description:
+            "Template names must be unique. Reuse the sample template on reruns instead of creating it again.",
         },
-      ),
+        event: [
+          {
+            listen: "test",
+            script: {
+              type: "text/javascript",
+              exec: [
+                "const json = pm.response.json();",
+                "const match = (json.data || []).find((row) => String(row.name || '').toLowerCase() === 'northwind welcome postcard');",
+                "if (match) pm.environment.set('templateId', match.id);",
+                "else pm.environment.unset('templateId');",
+              ],
+            },
+          },
+        ],
+        response: [],
+      },
+      {
+        ...mk(
+          "5. Create a postcard template",
+          "POST",
+          "/v1/templates",
+          "Creates a sample front if step 4 found none. The HTML uses Liberation Sans and the published postcard print rules. Check a real design with POST /v1/templates/preflight before the first live order.",
+          {
+            name: "Northwind welcome postcard",
+            piece_type: "postcard",
+            size: "4.25x5.5",
+            side: "front",
+            document: postcard,
+          },
+        ),
+        event: [
+          {
+            listen: "prerequest",
+            script: {
+              type: "text/javascript",
+              exec: [
+                "if (pm.environment.get('templateId')) {",
+                "  pm.execution.skipRequest();",
+                "}",
+              ],
+            },
+          },
+        ],
+      },
+      {
+        name: "6. Update the sample postcard template",
+        request: {
+          method: "PATCH",
+          header: [
+            { key: "Accept", value: "application/json" },
+            { key: "Content-Type", value: "application/json" },
+          ],
+          url: {
+            raw: "{{baseUrl}}/v1/templates/:templateId",
+            host: ["{{baseUrl}}"],
+            path: ["v1", "templates", ":templateId"],
+            variable: [{ key: "templateId", value: "{{templateId}}" }],
+          },
+          description: "Writes the current sample HTML onto the reused template so a rerun picks up print-rule fixes.",
+          body: {
+            mode: "raw",
+            raw: JSON.stringify({ document: postcard }, null, 2),
+            options: { raw: { language: "json" } },
+          },
+        },
+        response: [],
+      },
       mk(
-        "5. Send one piece from a CRM",
+        "7. Send one piece from a CRM",
         "POST",
         "/v1/orders",
-        "Recommended for one-at-a-time mail: POST /v1/orders with `to`. Nothing is charged on this call. Pieces that share a design and mail date join one order, paid at the 1 PM Pacific cutoff.",
+        "Recommended for one-at-a-time mail: POST /v1/orders with `to`. The response is a recipient (`rcp_…`) with `order_id`, not an order. Nothing is charged on this call. Pieces that share a design and mail date join one order, paid at the 1 PM Pacific cutoff.",
         {
           front_template_id: "{{templateId}}",
           mail_class: "first_class",
@@ -292,7 +363,7 @@ function gettingStarted() {
         { idempotent: true },
       ),
       mk(
-        "6. Mail a list",
+        "8. Mail a list",
         "POST",
         "/v1/orders",
         "Recommended for a list you already have: POST /v1/orders with `records` (up to 500). The order is proofed and paid for you. Look up current prices with GET /v1/products or GET /v1/orders/{id}/quote.",
@@ -305,28 +376,43 @@ function gettingStarted() {
         { idempotent: true },
       ),
       mk(
-        "7. Create an audience for address checks",
+        "9. Create an audience for address checks",
         "POST",
         "/v1/audiences",
         "Optional first step before mailing. Every order is also checked with USPS before print.",
         { name: "Address check sample", description: "Fictional contacts for address checks." },
       ),
       mk(
-        "8. Track an order",
+        "10. Track an order",
         "GET",
         "/v1/orders/:orderId",
-        "Poll an order, or subscribe a webhook and stop polling. Set {{orderId}} from a previous create.",
+        "Poll an order, or subscribe a webhook and stop polling. After a `to` call, {{orderId}} is the recipient's order_id.",
       ),
       mk(
-        "9. Create a webhook",
+        "11. Create a webhook",
         "POST",
         "/v1/webhooks",
-        "Returns a signing secret. Verify PrintHQ-Signature as HMAC-SHA256 of `<timestamp>.<raw body>`. A test key creates a test-mode webhook.",
+        "Returns a signing secret. Verify PrintHQ-Signature as HMAC-SHA256 of `<timestamp>.<raw body>`. A test key creates a webhook for that key's mode. webhook.test events have no id. Delete the webhook when you are done.",
         {
           url: "https://example.com/webhooks/printhq",
           events: ["order.paid", "order.delivered", "recipient.delivered", "recipient.returned"],
         },
       ),
+      {
+        name: "12. Delete the webhook",
+        request: {
+          method: "DELETE",
+          header: [{ key: "Accept", value: "application/json" }],
+          url: {
+            raw: "{{baseUrl}}/v1/webhooks/:webhookId",
+            host: ["{{baseUrl}}"],
+            path: ["v1", "webhooks", ":webhookId"],
+            variable: [{ key: "webhookId", value: "{{webhookId}}" }],
+          },
+          description: "Removes the webhook created in the previous step so a rerun does not leave unused endpoints behind.",
+        },
+        response: [],
+      },
     ],
   };
 }
@@ -396,6 +482,10 @@ const collection = {
           "  if (json && json.id) {",
           "    const path = pm.request.url.getPath();",
           "    if (path.includes('/orders') && json.object === 'order') pm.environment.set('orderId', json.id);",
+          "    if (path.includes('/orders') && json.object === 'recipient') {",
+          "      pm.environment.set('recipientId', json.id);",
+          "      if (json.order_id) pm.environment.set('orderId', json.order_id);",
+          "    }",
           "    if (path.includes('/templates') && json.object === 'template') pm.environment.set('templateId', json.id);",
           "    if (path.includes('/audiences') && json.object === 'audience') pm.environment.set('audienceId', json.id);",
           "    if (path.includes('/webhooks') && json.object === 'webhook') pm.environment.set('webhookId', json.id);",

@@ -9,14 +9,22 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from printhq import api, load_config, print_json
+from printhq import api, load_config, print_json, run_example
 
 SEEN: set[str] = set()
 
 
-def verify_signature(raw_body: bytes, headers: dict[str, str], secret: str) -> bool:
-    timestamp = headers.get("PrintHQ-Timestamp") or headers.get("printhq-timestamp")
-    received = headers.get("PrintHQ-Signature") or headers.get("printhq-signature") or ""
+def header_value(headers, name: str) -> str:
+    target = name.lower()
+    for key, value in headers.items():
+        if key.lower() == target:
+            return value
+    return ""
+
+
+def verify_signature(raw_body: bytes, headers, secret: str) -> bool:
+    timestamp = header_value(headers, "PrintHQ-Timestamp")
+    received = header_value(headers, "PrintHQ-Signature")
     if not timestamp or not secret:
         return False
     expected = hmac.new(secret.encode(), f"{timestamp}.".encode() + raw_body, hashlib.sha256).hexdigest()
@@ -29,20 +37,21 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(length)
-        headers = {k: v for k, v in self.headers.items()}
-        if not verify_signature(raw, headers, self.secret):
+        if not verify_signature(raw, self.headers, self.secret):
             self.send_response(401)
             self.end_headers()
             self.wfile.write(b'{"error":"invalid_signature"}')
             return
         event = json.loads(raw.decode())
-        if event.get("id") in SEEN:
+        event_id = event.get("id")
+        if event_id and event_id in SEEN:
             self.send_response(200)
             self.end_headers()
             self.wfile.write(b"duplicate")
             return
-        SEEN.add(event["id"])
-        print(f"Verified {event.get('event')} {event.get('id')} status={((event.get('data') or {}).get('status'))}")
+        if event_id:
+            SEEN.add(event_id)
+        print(f"Verified {event.get('event')} {event_id or '(no id)'} status={((event.get('data') or {}).get('status'))}")
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"ok")
@@ -80,11 +89,17 @@ def main() -> None:
         Handler.secret = secret
         server = HTTPServer(("127.0.0.1", config["webhook_port"]), Handler)
         print(f"Listening on http://127.0.0.1:{config['webhook_port']}")
+        print(f"When you are done, delete it with DELETE /v1/webhooks/{created['id']}")
         server.serve_forever()
-    else:
-        api(config, "POST", f"/v1/webhooks/{created['id']}/test")
-        print("Sent a webhook.test event. Set PRINTHQ_WEBHOOK_LISTEN=true to verify deliveries locally.")
+        return
+    api(config, "POST", f"/v1/webhooks/{created['id']}/test")
+    print("Sent a webhook.test event. Set PRINTHQ_WEBHOOK_LISTEN=true to verify deliveries locally.")
+    if os.environ.get("PRINTHQ_KEEP_WEBHOOK") == "true":
+        print(f"Kept webhook {created['id']}. Delete it later with DELETE /v1/webhooks/{created['id']}")
+        return
+    api(config, "DELETE", f"/v1/webhooks/{created['id']}")
+    print(f"Deleted webhook {created['id']}.")
 
 
 if __name__ == "__main__":
-    main()
+    run_example(main)

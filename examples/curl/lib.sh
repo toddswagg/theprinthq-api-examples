@@ -7,41 +7,72 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 export ROOT
 PRINTHQ_API_BASE="${PRINTHQ_API_BASE:-https://app.theprinthq.com}"
 PRINTHQ_API_BASE="${PRINTHQ_API_BASE%/}"
+TEMPLATE_NAME="Northwind welcome postcard"
+
+die() {
+  echo "$*" >&2
+  exit 1
+}
 
 if [[ -z "${PRINTHQ_API_KEY:-}" ]]; then
-  echo "Set PRINTHQ_API_KEY in the environment. Do not hardcode keys." >&2
-  exit 1
+  die "Set PRINTHQ_API_KEY in the environment. Do not hardcode keys."
 fi
 
 if [[ "${PRINTHQ_API_KEY}" == live_* && "${PRINTHQ_ALLOW_LIVE:-}" != "true" ]]; then
-  echo "Refusing a live_ API key. Use a test_ key, or set PRINTHQ_ALLOW_LIVE=true to opt in." >&2
-  exit 1
+  die "Refusing a live_ API key. Use a test_ key, or set PRINTHQ_ALLOW_LIVE=true to opt in."
 fi
 
 if [[ "${PRINTHQ_API_KEY}" != test_* && "${PRINTHQ_API_KEY}" != live_* ]]; then
-  echo "PRINTHQ_API_KEY must start with test_ or live_." >&2
-  exit 1
+  die "PRINTHQ_API_KEY must start with test_ or live_."
 fi
 
 idempotency_key() {
-  python3 - <<'PY'
-import uuid
-print(uuid.uuid4())
-PY
+  python3 -c 'import uuid; print(uuid.uuid4())' || die "Could not generate an Idempotency-Key."
 }
 
 json_get() {
-  python3 -c 'import json,sys; data=json.load(sys.stdin); path=sys.argv[1].split(".");
-cur=data
-for p in path:
-    if p=="": continue
+  local json path
+  if [[ $# -eq 1 ]]; then
+    path="$1"
+    json="$(cat)"
+  else
+    json="$1"
+    path="$2"
+  fi
+  printf '%s' "$json" | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.stderr.write("Could not parse JSON response.\n")
+    sys.exit(1)
+path = sys.argv[1].split(".")
+cur = data
+for part in path:
+    if part == "":
+        continue
     if isinstance(cur, list):
-        cur=cur[int(p)]
+        cur = cur[int(part)]
+    elif isinstance(cur, dict):
+        cur = cur.get(part)
     else:
-        cur=cur.get(p) if isinstance(cur, dict) else None
+        cur = None
     if cur is None:
         break
-print("" if cur is None else cur)' "$1"
+print("" if cur is None else cur)
+' "$path" || die "Could not read ${path} from the API response."
+}
+
+print_json() {
+  python3 -c '
+import json, sys
+raw = sys.stdin.read()
+try:
+    print(json.dumps(json.loads(raw), indent=2))
+except Exception:
+    sys.stderr.write("Could not parse JSON response.\n")
+    sys.exit(1)
+' || die "Could not print the API response as JSON."
 }
 
 api() {
@@ -63,25 +94,41 @@ api() {
     args+=(-H "Idempotency-Key: ${idem}")
   fi
   local response http_code
-  response="$(curl "${args[@]}" -w $'\n%{http_code}')"
+  if ! response="$(curl "${args[@]}" -w $'\n%{http_code}')"; then
+    die "$method $path failed: could not reach ${PRINTHQ_API_BASE}."
+  fi
   http_code="${response##*$'\n'}"
   response="${response%$'\n'*}"
   if [[ "$http_code" -lt 200 || "$http_code" -ge 300 ]]; then
-    echo "$method $path failed ($http_code): $response" >&2
-    exit 1
+    local detail
+    detail="$(printf '%s' "$response" | python3 -c '
+import json, sys
+raw = sys.stdin.read()
+try:
+    data = json.loads(raw)
+    print(data.get("detail") or data.get("title") or raw)
+except Exception:
+    print(raw)
+')"
+    die "$method $path failed ($http_code): $detail"
   fi
   printf '%s' "$response"
 }
 
 ensure_sender_address() {
-  local listed
+  local listed existing
   listed="$(api GET /v1/sender_addresses)"
-  local existing
-  existing="$(printf '%s' "$listed" | python3 -c 'import json,sys; rows=json.load(sys.stdin).get("data") or [];
-print(next((r["id"] for r in rows if not r.get("archived_at")), rows[0]["id"] if rows else ""))')"
+  existing="$(printf '%s' "$listed" | python3 -c '
+import json, sys
+rows = json.load(sys.stdin).get("data") or []
+print(next((r["id"] for r in rows if not r.get("archived_at")), rows[0]["id"] if rows else ""))
+')" || die "Could not read sender addresses."
   if [[ -n "$existing" ]]; then
-    printf '%s' "$listed" | python3 -c 'import json,sys; rows=json.load(sys.stdin).get("data") or [];
-print(json.dumps(next((r for r in rows if not r.get("archived_at")), rows[0])))'
+    printf '%s' "$listed" | python3 -c '
+import json, sys
+rows = json.load(sys.stdin).get("data") or []
+print(json.dumps(next((r for r in rows if not r.get("archived_at")), rows[0])))
+' || die "Could not read the existing sender address."
     return
   fi
   api POST /v1/sender_addresses '{
@@ -101,8 +148,23 @@ ensure_front_template() {
     api GET "/v1/templates/${PRINTHQ_FRONT_TEMPLATE_ID}"
     return
   fi
-  local document
-  document="$(python3 -c 'import json,pathlib,os; print(json.dumps(pathlib.Path(os.environ["ROOT"], "examples/sample-data/welcome-postcard.html").read_text()))')"
+  local listed existing document
+  listed="$(api GET "/v1/templates?search=Northwind%20welcome%20postcard&limit=100")"
+  existing="$(printf '%s' "$listed" | python3 -c '
+import json, sys
+rows = json.load(sys.stdin).get("data") or []
+print(next((r["id"] for r in rows if str(r.get("name","")).lower() == "northwind welcome postcard"), ""))
+')" || die "Could not search templates."
+  document="$(python3 -c 'import json, pathlib, os; print(json.dumps(pathlib.Path(os.environ["ROOT"], "examples/sample-data/welcome-postcard.html").read_text()))')" \
+    || die "Could not read the sample postcard HTML."
+  if [[ -n "$existing" ]]; then
+    api PATCH "/v1/templates/${existing}" "{
+      \"document\": ${document},
+      \"required_vars\": [\"first_name\"],
+      \"substitutions\": {\"first_name\": \"friend\"}
+    }"
+    return
+  fi
   api POST /v1/templates "{
     \"name\": \"Northwind welcome postcard\",
     \"description\": \"Sample front for API examples. Fictional dental office, not a real customer.\",
@@ -115,18 +177,80 @@ ensure_front_template() {
   }"
 }
 
+ensure_audience() {
+  local name="$1"
+  local description="$2"
+  local listed existing encoded
+  encoded="$(python3 -c 'import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1]))' "$name")" \
+    || die "Could not encode the audience name."
+  listed="$(api GET "/v1/audiences?search=${encoded}&limit=100")"
+  existing="$(printf '%s' "$listed" | python3 -c '
+import json, sys
+name = sys.argv[1].lower()
+rows = json.load(sys.stdin).get("data") or []
+print(next((r["id"] for r in rows if str(r.get("name","")).lower() == name), ""))
+' "$name")" || die "Could not search audiences."
+  if [[ -n "$existing" ]]; then
+    api GET "/v1/audiences/${existing}"
+    return
+  fi
+  api POST /v1/audiences "{
+    \"name\": $(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$name"),
+    \"description\": $(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$description"),
+    \"tags\": [\"sample\"]
+  }"
+}
+
+assert_proof_ok() {
+  local proof="$1"
+  printf '%s' "$proof" | python3 -c '
+import json, sys
+proof = json.load(sys.stdin)
+if not proof or proof.get("status") == "failed":
+    issues = "; ".join(str(i.get("message") or i.get("detail") or i.get("code") or i) for i in (proof or {}).get("issues") or [])
+    sys.stderr.write("Proof %s failed%s\n" % ((proof or {}).get("id", ""), (": " + issues) if issues else "."))
+    sys.exit(1)
+blocking = [i for i in proof.get("issues") or [] if i.get("severity") == "error"]
+if blocking:
+    sys.stderr.write("Proof %s has print errors: %s\n" % (proof.get("id"), "; ".join(str(i.get("message") or i.get("code")) for i in blocking)))
+    sys.exit(1)
+' || exit 1
+}
+
 poll_proof() {
   local proof_id="$1"
   local i proof status
-  for i in $(seq 1 20); do
+  for i in $(seq 1 90); do
     proof="$(api GET "/v1/proofs/${proof_id}")"
-    status="$(printf '%s' "$proof" | json_get status)"
+    status="$(json_get "$proof" status)"
     if [[ "$status" == "completed" || "$status" == "failed" ]]; then
+      assert_proof_ok "$proof"
       printf '%s' "$proof"
       return
     fi
-    sleep 0.5
+    sleep 1
   done
-  echo "Proof ${proof_id} did not finish in time." >&2
-  exit 1
+  die "Proof ${proof_id} did not finish in time."
+}
+
+ensure_order_proof() {
+  local order_id="$1"
+  local latest status outdated proof_id
+  latest="$(api GET "/v1/orders/${order_id}/proofs/latest")"
+  if [[ "$latest" != "null" && -n "$latest" ]]; then
+    status="$(json_get "$latest" status)"
+    outdated="$(json_get "$latest" outdated)"
+    proof_id="$(json_get "$latest" id)"
+    if [[ "$status" == "processing" ]]; then
+      poll_proof "$proof_id"
+      return
+    fi
+    if [[ "$status" == "completed" && "$outdated" != "True" && "$outdated" != "true" ]]; then
+      assert_proof_ok "$latest"
+      printf '%s' "$latest"
+      return
+    fi
+  fi
+  proof_id="$(api POST "/v1/orders/${order_id}/proofs" | json_get id)"
+  poll_proof "$proof_id"
 }

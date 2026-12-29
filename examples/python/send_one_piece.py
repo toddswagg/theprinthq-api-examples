@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send one piece from a CRM. Recommended: POST /v1/orders with `to`."""
+"""Send one piece from a CRM. POST /v1/orders with `to` returns a recipient."""
 
 from printhq import (
     SAMPLE,
@@ -9,31 +9,46 @@ from printhq import (
     idempotency_key,
     load_config,
     print_json,
+    recipient_from_to_order,
+    run_example,
 )
 
-config = load_config()
-ensure_sender_address(config)
-template = ensure_front_template(config)
 
-contact = dict(SAMPLE["crm_contact"])
-contact["metadata"] = {**contact.get("metadata", {}), "trigger": "crm.contact.created"}
+def main() -> None:
+    config = load_config()
+    ensure_sender_address(config)
+    template = ensure_front_template(config)
 
-order = api(
-    config,
-    "POST",
-    "/v1/orders",
-    idempotency=idempotency_key("crm-piece"),
-    body={
-        "front_template_id": template["id"],
-        "mail_class": "first_class",
-        "description": "One postcard from the CRM",
-        "to": contact,
-    },
-)
-print_json("Created piece", {"order_id": order.get("id"), "status": order.get("status"), "mail_date": order.get("mail_date")})
+    contact = dict(SAMPLE["crm_contact"])
+    contact["metadata"] = {**contact.get("metadata", {}), "trigger": "crm.contact.created"}
 
-recipients = api(config, "GET", f"/v1/orders/{order['id']}/recipients")
-print_json("Recipients on this order", recipients.get("data") or recipients)
-rows = recipients.get("data") or []
-if rows:
-    print(f"\nCancel until the cutoff with POST /v1/recipients/{rows[0]['id']}/cancel")
+    created = api(
+        config,
+        "POST",
+        "/v1/orders",
+        idempotency=idempotency_key("crm-piece"),
+        body={
+            "front_template_id": template["id"],
+            "mail_class": "first_class",
+            "description": "One postcard from the CRM",
+            "to": contact,
+        },
+    )
+    recipient = recipient_from_to_order(created)
+    print_json(
+        "Created piece",
+        {
+            "recipient_id": recipient.get("id"),
+            "order_id": recipient.get("order_id"),
+            "status": recipient.get("status"),
+            "mail_date": recipient.get("mail_date"),
+        },
+    )
+
+    recipients = api(config, "GET", f"/v1/orders/{recipient['order_id']}/recipients")
+    print_json("Recipients on this order", recipients.get("data") or recipients)
+    print(f"\nCancel until the cutoff with POST /v1/recipients/{recipient['id']}/cancel")
+
+
+if __name__ == "__main__":
+    run_example(main)

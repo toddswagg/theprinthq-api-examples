@@ -1,49 +1,46 @@
 #!/usr/bin/env python3
-"""Optional USPS address check on a saved audience. Orders are checked again before print."""
+"""Optional USPS address check. Print the statuses the API returns."""
 
-from printhq import SAMPLE, api, load_config, print_json
+from printhq import ADDRESS_AUDIENCE_NAME, SAMPLE, api, ensure_audience, load_config, print_json, run_example
 
-config = load_config()
-audience = api(
-    config,
-    "POST",
-    "/v1/audiences",
-    body={
-        "name": "Address check sample",
-        "description": "Fictional contacts used to demonstrate USPS address checks.",
-    },
-)
-contacts = list(SAMPLE["list"]) + [
-    {
-        "first_name": "Casey",
-        "last_name": "Morgan",
-        "mail_address_line1": "1 Incomplete",
-        "mail_city": "Portland",
-        "mail_state": "OR",
-        "mail_zip": "00000",
-    }
-]
-api(config, "POST", f"/v1/audiences/{audience['id']}/contacts", body={"contacts": contacts})
 
-quote = api(config, "GET", f"/v1/audiences/{audience['id']}/validation_quote")
-print_json("Address-check quote (amounts come from the API)", quote)
+def main() -> None:
+    config = load_config()
+    audience = ensure_audience(
+        config,
+        ADDRESS_AUDIENCE_NAME,
+        "Fictional contacts used to demonstrate USPS address checks.",
+    )
+    existing = api(config, "GET", f"/v1/audiences/{audience['id']}/contacts", query={"limit": 1})
+    if not (existing.get("data") or []):
+        api(config, "POST", f"/v1/audiences/{audience['id']}/contacts", body={"contacts": SAMPLE["list"]})
 
-checked = api(config, "POST", f"/v1/audiences/{audience['id']}/validate")
-print_json(
-    "Audience after validation",
-    {"id": checked.get("id"), "validation_state": checked.get("validation_state"), "counts": checked.get("counts")},
-)
+    quote = api(config, "GET", f"/v1/audiences/{audience['id']}/validation_quote")
+    print_json("Address-check quote (amounts come from the API)", quote)
 
-listed = api(config, "GET", f"/v1/audiences/{audience['id']}/contacts", query={"limit": 25})
-print_json(
-    "Contact validation",
-    [
-        {
-            "id": row.get("id"),
-            "name": " ".join(part for part in [row.get("first_name"), row.get("last_name")] if part),
-            "mail_address_line1": row.get("mail_address_line1"),
-            "validation_status": row.get("validation_status"),
-        }
-        for row in listed.get("data") or []
-    ],
-)
+    checked = api(config, "POST", f"/v1/audiences/{audience['id']}/validate")
+    print_json(
+        "Audience after validation",
+        {"id": checked.get("id"), "validation_state": checked.get("validation_state"), "counts": checked.get("counts")},
+    )
+
+    listed = api(config, "GET", f"/v1/audiences/{audience['id']}/contacts", query={"limit": 25})
+    print_json(
+        "Contact validation",
+        [
+            {
+                "id": row.get("id"),
+                "name": " ".join(part for part in [row.get("first_name"), row.get("last_name")] if part),
+                "mail_address_line1": row.get("mail_address_line1"),
+                "validation_status": row.get("validation_status"),
+            }
+            for row in listed.get("data") or []
+        ],
+    )
+    print(
+        '\nAn order mails every contact that is not undeliverable. To test a returned piece in test mode, put "return to sender" in mail_address_line1.'
+    )
+
+
+if __name__ == "__main__":
+    run_example(main)

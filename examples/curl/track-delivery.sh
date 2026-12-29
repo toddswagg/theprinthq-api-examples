@@ -8,22 +8,21 @@ source ./lib.sh
 ORDER_ID="${PRINTHQ_ORDER_ID:-}"
 if [[ -z "$ORDER_ID" ]]; then
   ORDER_ID="$(api GET "/v1/orders?limit=1" | python3 -c 'import json,sys; rows=json.load(sys.stdin).get("data") or [];
-print(rows[0]["id"] if rows else "")')"
+print(rows[0]["id"] if rows else "")')" || die "Could not list orders."
 fi
 if [[ -z "$ORDER_ID" ]]; then
-  echo "No orders found. Create one first, or set PRINTHQ_ORDER_ID." >&2
-  exit 1
+  die "No orders found. Create one first, or set PRINTHQ_ORDER_ID."
 fi
 
-api GET "/v1/orders/${ORDER_ID}" | python3 -m json.tool
+api GET "/v1/orders/${ORDER_ID}" | print_json
 RECIPIENTS="$(api GET "/v1/orders/${ORDER_ID}/recipients?limit=25")"
-printf '%s\n' "$RECIPIENTS" | python3 -m json.tool
+printf '%s\n' "$RECIPIENTS" | print_json
 RECIPIENT_ID="${PRINTHQ_RECIPIENT_ID:-}"
 if [[ -z "$RECIPIENT_ID" ]]; then
   RECIPIENT_ID="$(printf '%s' "$RECIPIENTS" | python3 -c 'import json,sys; rows=json.load(sys.stdin).get("data") or [];
-print(rows[0]["id"] if rows else "")')"
+print(rows[0]["id"] if rows else "")')" || die "Could not read order recipients."
 fi
 if [[ -n "$RECIPIENT_ID" ]]; then
-  api GET "/v1/recipients/${RECIPIENT_ID}" | python3 -m json.tool
-  api GET "/v1/recipients/${RECIPIENT_ID}/scans" | python3 -m json.tool
+  api GET "/v1/recipients/${RECIPIENT_ID}" | print_json
+  api GET "/v1/recipients/${RECIPIENT_ID}/scans" | print_json
 fi

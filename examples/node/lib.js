@@ -4,6 +4,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+export const TEMPLATE_NAME = "Northwind welcome postcard";
+export const AUDIENCE_NAME = "Northwind welcome list";
+export const ADDRESS_AUDIENCE_NAME = "Address check sample";
 
 export const SAMPLE = JSON.parse(
   readFileSync(join(ROOT, "examples/sample-data/recipients.json"), "utf8"),
@@ -102,34 +105,104 @@ export async function ensureSenderAddress(config) {
   });
 }
 
+async function findByName(config, path, name) {
+  const listed = await api(config, "GET", path, { query: { search: name, limit: 100 } });
+  return (listed.data || []).find((row) => String(row.name || "").toLowerCase() === name.toLowerCase());
+}
+
 export async function ensureFrontTemplate(config) {
   if (config.frontTemplateId) {
     return api(config, "GET", `/v1/templates/${config.frontTemplateId}`);
   }
-  return api(config, "POST", "/v1/templates", {
-    body: {
-      name: "Northwind welcome postcard",
-      description: "Sample front for API examples. Fictional dental office, not a real customer.",
-      piece_type: "postcard",
-      size: "4.25x5.5",
-      side: "front",
-      document: POSTCARD_HTML,
-      required_vars: ["first_name"],
-      substitutions: { first_name: "friend" },
-    },
+  const existing = await findByName(config, "/v1/templates", TEMPLATE_NAME);
+  const body = {
+    name: TEMPLATE_NAME,
+    description: "Sample front for API examples. Fictional dental office, not a real customer.",
+    piece_type: "postcard",
+    size: "4.25x5.5",
+    side: "front",
+    document: POSTCARD_HTML,
+    required_vars: ["first_name"],
+    substitutions: { first_name: "friend" },
+  };
+  if (existing) {
+    return api(config, "PATCH", `/v1/templates/${existing.id}`, {
+      body: {
+        document: POSTCARD_HTML,
+        required_vars: ["first_name"],
+        substitutions: { first_name: "friend" },
+      },
+    });
+  }
+  return api(config, "POST", "/v1/templates", { body });
+}
+
+export async function ensureAudience(config, name, description) {
+  const existing = await findByName(config, "/v1/audiences", name);
+  if (existing) return existing;
+  return api(config, "POST", "/v1/audiences", {
+    body: { name, description, tags: ["sample"] },
   });
 }
 
-export async function pollProof(config, proofId, { attempts = 20, delayMs = 500 } = {}) {
+export function recipientFromToOrder(created) {
+  if (created?.object === "recipient" && created.order_id) return created;
+  throw new Error(
+    "POST /v1/orders with `to` should return a recipient with order_id. " +
+      `Got object=${created?.object ?? "unknown"} id=${created?.id ?? "none"}.`,
+  );
+}
+
+export async function pollProof(config, proofId, { attempts = 90, delayMs = 1000 } = {}) {
   for (let i = 0; i < attempts; i += 1) {
     const proof = await api(config, "GET", `/v1/proofs/${proofId}`);
-    if (proof.status === "completed" || proof.status === "failed") return proof;
+    if (proof.status === "completed" || proof.status === "failed") {
+      assertProofOk(proof);
+      return proof;
+    }
     await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
   throw new Error(`Proof ${proofId} did not finish in time.`);
 }
 
+export function assertProofOk(proof) {
+  if (!proof || proof.status === "failed") {
+    const issues = (proof?.issues || [])
+      .map((issue) => issue.message || issue.detail || issue.code || JSON.stringify(issue))
+      .join("; ");
+    throw new Error(`Proof ${proof?.id || ""} failed${issues ? `: ${issues}` : "."}`);
+  }
+  const blocking = (proof.issues || []).filter((issue) => issue.severity === "error");
+  if (blocking.length) {
+    throw new Error(
+      `Proof ${proof.id} has print errors: ${blocking
+        .map((issue) => issue.message || issue.code)
+        .join("; ")}`,
+    );
+  }
+}
+
+export async function ensureOrderProof(config, orderId) {
+  const latest = await api(config, "GET", `/v1/orders/${orderId}/proofs/latest`);
+  if (latest?.status === "processing") return pollProof(config, latest.id);
+  if (latest?.status === "completed" && !latest.outdated) {
+    assertProofOk(latest);
+    return latest;
+  }
+  const created = await api(config, "POST", `/v1/orders/${orderId}/proofs`);
+  return pollProof(config, created.id);
+}
+
 export function printJson(label, value) {
   console.log(`\n${label}`);
   console.log(JSON.stringify(value, null, 2));
+}
+
+export async function runExample(main) {
+  try {
+    await main();
+  } catch (error) {
+    console.error(error.message || error);
+    process.exit(1);
+  }
 }

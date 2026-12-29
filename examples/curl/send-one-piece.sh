@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Send one piece from a CRM. Recommended: POST /v1/orders with `to`.
+# Send one piece from a CRM. POST /v1/orders with `to` returns a recipient.
 set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=lib.sh
@@ -13,15 +13,21 @@ contact = json.loads(pathlib.Path(os.environ["ROOT"], "examples/sample-data/reci
 contact.setdefault("metadata", {})["trigger"] = "crm.contact.created"
 print(json.dumps(contact))
 PY
-)"
+)" || die "Could not read the sample CRM contact."
 
-ORDER="$(api POST /v1/orders "{
+CREATED="$(api POST /v1/orders "{
   \"front_template_id\": \"${TEMPLATE_ID}\",
   \"mail_class\": \"first_class\",
   \"description\": \"One postcard from the CRM\",
   \"to\": ${CONTACT}
 }" "$(idempotency_key)")"
-ORDER_ID="$(printf '%s' "$ORDER" | json_get id)"
-echo "Created order $ORDER_ID"
-printf '%s\n' "$ORDER" | python3 -m json.tool
-api GET "/v1/orders/${ORDER_ID}/recipients" | python3 -m json.tool
+RECIPIENT_ID="$(json_get "$CREATED" id)"
+ORDER_ID="$(json_get "$CREATED" order_id)"
+OBJECT="$(json_get "$CREATED" object)"
+if [[ "$OBJECT" != "recipient" || -z "$ORDER_ID" ]]; then
+  die "POST /v1/orders with to should return a recipient with order_id."
+fi
+echo "Created recipient $RECIPIENT_ID on order $ORDER_ID"
+printf '%s\n' "$CREATED" | print_json
+api GET "/v1/orders/${ORDER_ID}/recipients" | print_json
+echo "Cancel until the cutoff with POST /v1/recipients/${RECIPIENT_ID}/cancel"

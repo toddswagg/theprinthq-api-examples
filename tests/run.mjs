@@ -63,6 +63,36 @@ await check("webhook signatures verify", async () => {
   assert(!verifySignature(raw, { "printhq-timestamp": timestamp, "printhq-signature": "00" }, secret), "invalid signature accepted");
 });
 
+await check("Python webhook headers are case-insensitive", async () => {
+  const result = await run(
+    "python3",
+    [
+      "-c",
+      `
+from webhooks import verify_signature
+import hashlib, hmac
+secret = "whsec_test_example_secret"
+raw = b'{"event":"webhook.test","data":{"message":"This is a test event from PrintHQ."}}'
+timestamp = "1798568815"
+signature = hmac.new(secret.encode(), f"{timestamp}.".encode() + raw, hashlib.sha256).hexdigest()
+assert verify_signature(raw, {"Printhq-Timestamp": timestamp, "Printhq-Signature": signature}, secret)
+assert verify_signature(raw, {"PRINTHQ-TIMESTAMP": timestamp, "PRINTHQ-SIGNATURE": signature}, secret)
+print("ok")
+`,
+    ],
+    {},
+    join(ROOT, "examples/python"),
+  );
+  assert(result.code === 0, result.stderr || result.stdout);
+});
+
+await check("sample postcard follows published font rules", async () => {
+  const html = readFileSync(join(ROOT, "examples/sample-data/welcome-postcard.html"), "utf8");
+  assert(html.includes('"Liberation Sans"'), "postcard must set Liberation Sans");
+  assert(!/Times New Roman/i.test(html), "postcard should not use Times New Roman");
+  assert(html.includes("position: absolute"), "postcard boxes must be absolutely positioned");
+});
+
 await check("Postman collection is v2.1 and grouped", async () => {
   const collection = JSON.parse(readFileSync(join(ROOT, "postman/ThePrintHQ.postman_collection.json"), "utf8"));
   const environment = JSON.parse(readFileSync(join(ROOT, "postman/ThePrintHQ.postman_environment.json"), "utf8"));
@@ -78,6 +108,10 @@ await check("Postman collection is v2.1 and grouped", async () => {
     .flatMap((item) => item.item || [item]);
   const bodies = requests.map((item) => item.request?.body?.raw || "").join("\n");
   assert(!/Whitfield|Zillow|just-listed|property_address/.test(bodies), "collection still has real-estate sample data");
+  assert(bodies.includes("Liberation Sans"), "Postman sample postcard is missing Liberation Sans");
+  const names = collection.item[0].item.map((item) => item.name);
+  assert(names.some((name) => /Find the sample postcard template/.test(name)), "Postman getting started should look up the sample template");
+  assert(names.some((name) => /Delete the webhook/.test(name)), "Postman getting started should delete the webhook");
   const orderCreate = requests.find((item) => item.name === "Create an order");
   if (orderCreate?.request?.body?.raw) {
     const body = JSON.parse(orderCreate.request.body.raw);
@@ -115,29 +149,73 @@ const jobs = [
   ["bash", ["examples/curl/webhooks.sh"], ROOT],
 ];
 
-for (const [command, args, cwd] of jobs) {
-  await check(`${command} ${args.join(" ")}`, async () => {
-    const before = mock.requests.length;
-    const result = await run(command, args, env, cwd);
-    if (result.code !== 0) {
-      throw new Error((result.stderr || result.stdout).slice(0, 2000));
-    }
-    const fresh = mock.requests.slice(before);
-    assert(fresh.length > 0, "example made no requests");
-    const invalid = validateAll(fresh);
-    if (invalid.length) {
-      throw new Error(JSON.stringify(invalid, null, 2));
-    }
-    for (const request of fresh) {
-      if (request.method === "POST" && request.path === "/v1/orders") {
-        assert(request.headers["idempotency-key"], "POST /v1/orders missing Idempotency-Key");
+async function runJobs(label) {
+  for (const [command, args, cwd] of jobs) {
+    await check(`${label}${command} ${args.join(" ")}`, async () => {
+      const before = mock.requests.length;
+      const result = await run(command, args, env, cwd);
+      if (result.code !== 0) {
+        throw new Error((result.stderr || result.stdout).slice(0, 2000));
       }
-      if (request.method === "POST" && /\/submit$/.test(request.path)) {
-        assert(request.headers["idempotency-key"], "submit missing Idempotency-Key");
+      const fresh = mock.requests.slice(before);
+      assert(fresh.length > 0, "example made no requests");
+      const invalid = validateAll(fresh);
+      if (invalid.length) {
+        throw new Error(JSON.stringify(invalid, null, 2));
       }
-    }
-  });
+      for (const request of fresh) {
+        if (request.method === "POST" && request.path === "/v1/orders") {
+          assert(request.headers["idempotency-key"], "POST /v1/orders missing Idempotency-Key");
+        }
+        if (request.method === "POST" && /\/submit$/.test(request.path)) {
+          assert(request.headers["idempotency-key"], "submit missing Idempotency-Key");
+        }
+        if (request.method === "GET" && /^\/v1\/orders\/rcp_/.test(request.path)) {
+          throw new Error(`treated a recipient id as an order id: ${request.path}`);
+        }
+      }
+    });
+  }
 }
+
+await runJobs("");
+await runJobs("rerun ");
+
+await check("to-order mock returns a recipient", async () => {
+  const created = mock.requests.filter((row) => row.method === "POST" && row.path === "/v1/orders" && row.body?.to);
+  assert(created.length > 0, "no to-order requests captured");
+});
+
+await check("curl prints a readable API error", async () => {
+  const result = await run("bash", ["examples/curl/quickstart.sh"], {
+    ...env,
+    PRINTHQ_API_BASE: "http://127.0.0.1:9",
+  });
+  assert(result.code !== 0, "expected curl failure");
+  assert(!/Traceback/.test(result.stderr + result.stdout), result.stderr || result.stdout);
+  assert(/failed/.test(result.stderr + result.stdout), result.stderr || result.stdout);
+});
+
+await check("failed proof stops with a clear error", async () => {
+  mock.state.proofs.set("prf_failed", {
+    id: "prf_failed",
+    object: "proof",
+    status: "failed",
+    issues: [{ severity: "error", message: "A newer proof of this order was requested" }],
+  });
+  const { pollProof } = await import("../examples/node/lib.js");
+  let message = "";
+  try {
+    await pollProof(
+      { apiKey: env.PRINTHQ_API_KEY, baseUrl: mock.baseUrl },
+      "prf_failed",
+      { attempts: 1, delayMs: 1 },
+    );
+  } catch (error) {
+    message = error.message;
+  }
+  assert(/failed/.test(message) && /newer proof/.test(message), message || "expected proof failure");
+});
 
 await mock.close();
 
@@ -145,4 +223,4 @@ if (failures.length) {
   console.error(`\n${failures.length} failed`);
   process.exit(1);
 }
-console.log(`\n${jobs.length + 4} checks passed`);
+console.log(`\n${jobs.length * 2 + 9} checks passed`);

@@ -35,7 +35,7 @@ export PRINTHQ_API_KEY=test_your_key_here
 export PRINTHQ_API_BASE=https://app.theprinthq.com
 ```
 
-3. Run the quickstart. It creates a fictional return address and postcard if you do not already have them, then sends one piece with `to`.
+3. Run the quickstart. It reuses a fictional return address and postcard when they already exist, then sends one piece with `to`. `POST /v1/orders` with `to` returns a recipient (`rcp_…`) and its `order_id`.
 
 ```bash
 # curl
@@ -64,23 +64,29 @@ Sample recipients are fictional businesses and households. They are not real cus
 | Track delivery | [`examples/curl/track-delivery.sh`](examples/curl/track-delivery.sh) | [`examples/node/track-delivery.js`](examples/node/track-delivery.js) | [`examples/python/track_delivery.py`](examples/python/track_delivery.py) |
 | Receive and verify webhooks | [`examples/curl/webhooks.sh`](examples/curl/webhooks.sh) | [`examples/node/webhooks.js`](examples/node/webhooks.js) | [`examples/python/webhooks.py`](examples/python/webhooks.py) |
 
-Mail-a-list uses `records` first, then shows the reusable `audience_id` path: create an audience, add contacts, proof, quote, and submit.
+Mail-a-list uses `records` first, then shows the reusable `audience_id` path: reuse or create an audience, add contacts if needed, proof, quote, and submit. If a proof fails, the example stops and prints the proof issues.
 
-Track delivery polls `GET /v1/orders/{id}`, the order’s recipients, one piece, and its USPS scans. In production, subscribe a webhook instead of polling.
+The sample postcard uses `"Liberation Sans"` and the layout rules in the [published design prompts](https://app.theprinthq.com/v1/templates/design_prompts?format=markdown).
+
+Track delivery polls `GET /v1/orders/{id}`, the order’s recipients, one piece, and its USPS scans. The API reference also lets you subscribe a webhook or poll `GET /v1/orders/{id}`.
+
+Address-check examples print each contact’s `validation_status` from the API. The public docs do not define a sample address that always comes back undeliverable. To test a returned piece in test mode, the API reference says to put `return to sender` in `mail_address_line1`.
 
 ### Webhooks
 
-Create a webhook with a test key to receive test-mode events. Dashboard webhooks receive live events only.
+Create a webhook with a test key to receive events for that key’s mode. The [API and webhooks guide](https://app.theprinthq.com/guides/api-and-webhooks) says webhooks created on the dashboard page receive events from live orders, and that a test webhook is created through the API with a test key.
 
 Each delivery includes:
 
 - `PrintHQ-Timestamp`: Unix seconds
 - `PrintHQ-Signature`: hex HMAC-SHA256 of `<timestamp>.<raw body>`, keyed with the webhook secret
 
-Verify the raw body before parsing JSON, compare in constant time, answer `2xx` within 10 seconds, and skip an event `id` you have already processed.
+Verify the raw body before parsing JSON, compare in constant time, answer `2xx` within 10 seconds, and skip an event `id` you have already processed. A `webhook.test` event has no `id`.
+
+The webhook examples delete the endpoint they create after sending `webhook.test`. Set `PRINTHQ_KEEP_WEBHOOK=true` to keep it, or `PRINTHQ_WEBHOOK_LISTEN=true` to leave it in place while a local receiver runs. Delete a kept webhook with `DELETE /v1/webhooks/{id}`.
 
 ```bash
-# Create a webhook and send webhook.test
+# Create a webhook, send webhook.test, then delete it
 bash examples/curl/webhooks.sh
 
 # Verify a captured body
@@ -102,7 +108,7 @@ Import:
 - [`postman/ThePrintHQ.postman_collection.json`](postman/ThePrintHQ.postman_collection.json)
 - [`postman/ThePrintHQ.postman_environment.json`](postman/ThePrintHQ.postman_environment.json)
 
-Set `apiKey` in the environment. Leave `allowLive` as `false` unless you intend to use a live key. Start with the **Getting started** folder, then use the grouped public operations.
+Set `apiKey` in the environment. Leave `allowLive` as `false` unless you intend to use a live key. Start with the **Getting started** folder, then use the grouped public operations. Getting started looks up the sample template before creating it, saves `order_id` from a `to` recipient, and deletes the webhook it creates.
 
 Regenerate both files from the checked-in spec:
 

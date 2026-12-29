@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -14,6 +16,9 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parents[2]
 SAMPLE = json.loads((ROOT / "examples/sample-data/recipients.json").read_text())
 POSTCARD_HTML = (ROOT / "examples/sample-data/welcome-postcard.html").read_text()
+TEMPLATE_NAME = "Northwind welcome postcard"
+AUDIENCE_NAME = "Northwind welcome list"
+ADDRESS_AUDIENCE_NAME = "Address check sample"
 
 
 class ApiError(RuntimeError):
@@ -115,15 +120,35 @@ def ensure_sender_address(config: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _find_by_name(config: dict[str, Any], path: str, name: str) -> dict[str, Any] | None:
+    listed = api(config, "GET", path, query={"search": name, "limit": 100})
+    for row in listed.get("data") or []:
+        if str(row.get("name") or "").lower() == name.lower():
+            return row
+    return None
+
+
 def ensure_front_template(config: dict[str, Any]) -> dict[str, Any]:
     if config["front_template_id"]:
         return api(config, "GET", f"/v1/templates/{config['front_template_id']}")
+    existing = _find_by_name(config, "/v1/templates", TEMPLATE_NAME)
+    if existing:
+        return api(
+            config,
+            "PATCH",
+            f"/v1/templates/{existing['id']}",
+            body={
+                "document": POSTCARD_HTML,
+                "required_vars": ["first_name"],
+                "substitutions": {"first_name": "friend"},
+            },
+        )
     return api(
         config,
         "POST",
         "/v1/templates",
         body={
-            "name": "Northwind welcome postcard",
+            "name": TEMPLATE_NAME,
             "description": "Sample front for API examples. Fictional dental office, not a real customer.",
             "piece_type": "postcard",
             "size": "4.25x5.5",
@@ -135,17 +160,76 @@ def ensure_front_template(config: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def poll_proof(config: dict[str, Any], proof_id: str, attempts: int = 20, delay: float = 0.5) -> dict[str, Any]:
-    import time
+def ensure_audience(config: dict[str, Any], name: str, description: str) -> dict[str, Any]:
+    existing = _find_by_name(config, "/v1/audiences", name)
+    if existing:
+        return existing
+    return api(
+        config,
+        "POST",
+        "/v1/audiences",
+        body={"name": name, "description": description, "tags": ["sample"]},
+    )
 
+
+def recipient_from_to_order(created: dict[str, Any]) -> dict[str, Any]:
+    if created.get("object") == "recipient" and created.get("order_id"):
+        return created
+    raise SystemExit(
+        "POST /v1/orders with `to` should return a recipient with order_id. "
+        f"Got object={created.get('object')} id={created.get('id')}."
+    )
+
+
+def assert_proof_ok(proof: dict[str, Any] | None) -> None:
+    if not proof or proof.get("status") == "failed":
+        issues = "; ".join(
+            str(issue.get("message") or issue.get("detail") or issue.get("code") or issue)
+            for issue in (proof or {}).get("issues") or []
+        )
+        raise SystemExit(f"Proof {(proof or {}).get('id', '')} failed{': ' + issues if issues else '.'}")
+    blocking = [issue for issue in proof.get("issues") or [] if issue.get("severity") == "error"]
+    if blocking:
+        raise SystemExit(
+            "Proof "
+            + str(proof.get("id"))
+            + " has print errors: "
+            + "; ".join(str(issue.get("message") or issue.get("code")) for issue in blocking)
+        )
+
+
+def poll_proof(config: dict[str, Any], proof_id: str, attempts: int = 90, delay: float = 1.0) -> dict[str, Any]:
     for _ in range(attempts):
         proof = api(config, "GET", f"/v1/proofs/{proof_id}")
         if proof.get("status") in {"completed", "failed"}:
+            assert_proof_ok(proof)
             return proof
         time.sleep(delay)
     raise SystemExit(f"Proof {proof_id} did not finish in time.")
 
 
+def ensure_order_proof(config: dict[str, Any], order_id: str) -> dict[str, Any]:
+    latest = api(config, "GET", f"/v1/orders/{order_id}/proofs/latest")
+    if latest and latest.get("status") == "processing":
+        return poll_proof(config, latest["id"])
+    if latest and latest.get("status") == "completed" and not latest.get("outdated"):
+        assert_proof_ok(latest)
+        return latest
+    created = api(config, "POST", f"/v1/orders/{order_id}/proofs")
+    return poll_proof(config, created["id"])
+
+
 def print_json(label: str, value: Any) -> None:
     print(f"\n{label}")
     print(json.dumps(value, indent=2))
+
+
+def run_example(main: Callable[[], None]) -> None:
+    try:
+        main()
+    except ApiError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1) from None
+    except Exception as exc:  # noqa: BLE001
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1) from None

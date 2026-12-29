@@ -7,7 +7,8 @@ source ./lib.sh
 
 ensure_sender_address >/dev/null
 TEMPLATE_ID="$(ensure_front_template | json_get id)"
-RECORDS="$(python3 -c 'import json,os,pathlib; print(json.dumps(json.loads(pathlib.Path(os.environ["ROOT"], "examples/sample-data/recipients.json").read_text())["list"]))')"
+RECORDS="$(python3 -c 'import json,os,pathlib; print(json.dumps(json.loads(pathlib.Path(os.environ["ROOT"], "examples/sample-data/recipients.json").read_text())["list"]))')" \
+  || die "Could not read the sample mailing list."
 
 ORDER="$(api POST /v1/orders "{
   \"front_template_id\": \"${TEMPLATE_ID}\",
@@ -15,24 +16,25 @@ ORDER="$(api POST /v1/orders "{
   \"description\": \"Welcome list, one call\",
   \"records\": ${RECORDS}
 }" "$(idempotency_key)")"
-ORDER_ID="$(printf '%s' "$ORDER" | json_get id)"
-STATUS="$(printf '%s' "$ORDER" | json_get status)"
+ORDER_ID="$(json_get "$ORDER" id)"
+STATUS="$(json_get "$ORDER" status)"
 echo "List order $ORDER_ID status=$STATUS"
-printf '%s\n' "$ORDER" | python3 -m json.tool
+printf '%s\n' "$ORDER" | print_json
 
 if [[ "$STATUS" == "draft" || "$STATUS" == "proofs_ready" ]]; then
-  PROOF_ID="$(api POST "/v1/orders/${ORDER_ID}/proofs" | json_get id)"
-  poll_proof "$PROOF_ID" | python3 -m json.tool
-  api GET "/v1/orders/${ORDER_ID}/quote" | python3 -m json.tool
-  api POST "/v1/orders/${ORDER_ID}/submit" "" "$(idempotency_key)" | python3 -m json.tool
+  ensure_order_proof "$ORDER_ID" | print_json
+  api GET "/v1/orders/${ORDER_ID}/quote" | print_json
+  api POST "/v1/orders/${ORDER_ID}/submit" "" "$(idempotency_key)" | print_json
 fi
 
-AUDIENCE_ID="$(api POST /v1/audiences '{
-  "name": "Northwind welcome list",
-  "description": "Reusable sample audience for later mailings.",
-  "tags": ["welcome", "sample"]
-}' | json_get id)"
-api POST "/v1/audiences/${AUDIENCE_ID}/contacts" "{\"contacts\": ${RECORDS}}" >/dev/null
+AUDIENCE="$(ensure_audience "Northwind welcome list" "Reusable sample audience for later mailings.")"
+AUDIENCE_ID="$(json_get "$AUDIENCE" id)"
+EXISTING="$(api GET "/v1/audiences/${AUDIENCE_ID}/contacts?limit=1")"
+COUNT="$(printf '%s' "$EXISTING" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("data") or []))')" \
+  || die "Could not read audience contacts."
+if [[ "$COUNT" == "0" ]]; then
+  api POST "/v1/audiences/${AUDIENCE_ID}/contacts" "{\"contacts\": ${RECORDS}}" >/dev/null
+fi
 
 REUSABLE="$(api POST /v1/orders "{
   \"front_template_id\": \"${TEMPLATE_ID}\",
@@ -40,8 +42,7 @@ REUSABLE="$(api POST /v1/orders "{
   \"description\": \"Welcome list from a saved audience\",
   \"audience_id\": \"${AUDIENCE_ID}\"
 }" "$(idempotency_key)")"
-REUSABLE_ID="$(printf '%s' "$REUSABLE" | json_get id)"
-PROOF_ID="$(api POST "/v1/orders/${REUSABLE_ID}/proofs" | json_get id)"
-poll_proof "$PROOF_ID" >/dev/null
-api GET "/v1/orders/${REUSABLE_ID}/quote" | python3 -m json.tool
-api POST "/v1/orders/${REUSABLE_ID}/submit" "" "$(idempotency_key)" | python3 -m json.tool
+REUSABLE_ID="$(json_get "$REUSABLE" id)"
+ensure_order_proof "$REUSABLE_ID" >/dev/null
+api GET "/v1/orders/${REUSABLE_ID}/quote" | print_json
+api POST "/v1/orders/${REUSABLE_ID}/submit" "" "$(idempotency_key)" | print_json
