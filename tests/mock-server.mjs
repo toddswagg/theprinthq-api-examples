@@ -90,7 +90,31 @@ export function startMockServer() {
       return;
     }
     if (method === "POST" && path === "/v1/sender_addresses") {
-      state.sender = { id: id("sad"), object: "sender_address", ...body, archived_at: null };
+      if (state.sender) {
+        json(res, 409, {
+          title: "Conflict",
+          status: 409,
+          detail: "A sender address already exists. Reuse it instead of creating another default.",
+          code: "sender_address_exists",
+        });
+        return;
+      }
+      if (body?.is_default) {
+        json(res, 409, {
+          title: "Conflict",
+          status: 409,
+          detail: "Creating a default sender would replace the account default.",
+          code: "sender_default_replaced",
+        });
+        return;
+      }
+      state.sender = {
+        id: id("sad"),
+        object: "sender_address",
+        is_default: true,
+        ...body,
+        archived_at: null,
+      };
       json(res, 201, state.sender);
       return;
     }
@@ -143,7 +167,7 @@ export function startMockServer() {
       const order = {
         id: orderId,
         object: "order",
-        status: body?.records ? "paid" : "draft",
+        status: "draft",
         description: body?.description,
         front_template_id: body?.front_template_id,
         mail_class: body?.mail_class,
@@ -151,6 +175,8 @@ export function startMockServer() {
         recipient_count: body?.records?.length || 1,
         mailed_quantity: 0,
         design_check: null,
+        auto_pay: Boolean(body?.records),
+        polls: 0,
       };
       const recipient = {
         id: recipientId,
@@ -181,6 +207,10 @@ export function startMockServer() {
         json(res, 404, { title: "Not Found", status: 404, code: "not_found" });
         return;
       }
+      if (order.auto_pay && order.status !== "paid" && order.status !== "failed") {
+        order.polls = (order.polls || 0) + 1;
+        order.status = order.polls >= 2 ? "paid" : "proofs_ready";
+      }
       json(res, 200, order);
       return;
     }
@@ -202,6 +232,18 @@ export function startMockServer() {
     }
     const orderProofs = path.match(/^\/v1\/orders\/([^/]+)\/proofs$/);
     if (method === "POST" && orderProofs) {
+      const order = state.orders.get(orderProofs[1]);
+      if (order?.auto_pay) {
+        json(res, 409, {
+          title: "Conflict",
+          status: 409,
+          detail: order.status === "paid"
+            ? "A paid order cannot be quoted"
+            : "A newer proof of this order was requested",
+          code: "order_invalid_state",
+        });
+        return;
+      }
       const previousId = state.latestProofByOrder.get(orderProofs[1]);
       if (previousId) {
         const previous = state.proofs.get(previousId);
@@ -220,7 +262,6 @@ export function startMockServer() {
       };
       state.proofs.set(proof.id, proof);
       state.latestProofByOrder.set(orderProofs[1], proof.id);
-      const order = state.orders.get(orderProofs[1]);
       if (order) order.status = "proofs_ready";
       json(res, 202, proof);
       return;
@@ -234,6 +275,16 @@ export function startMockServer() {
     }
     const orderQuote = path.match(/^\/v1\/orders\/([^/]+)\/quote$/);
     if (method === "GET" && orderQuote) {
+      const order = state.orders.get(orderQuote[1]);
+      if (order?.status === "paid") {
+        json(res, 409, {
+          title: "Conflict",
+          status: 409,
+          detail: "A paid order cannot be quoted",
+          code: "order_invalid_state",
+        });
+        return;
+      }
       const proofId = state.latestProofByOrder.get(orderQuote[1]);
       const proof = proofId ? state.proofs.get(proofId) : null;
       if (!proof || proof.status !== "completed") {

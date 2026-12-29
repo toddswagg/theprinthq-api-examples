@@ -7,10 +7,12 @@ cd "$(dirname "$0")"
 source ./lib.sh
 
 echo "Account"
-api GET /v1/account | print_json
+ACCOUNT="$(api GET /v1/account)"
+printf '%s\n' "$ACCOUNT" | print_json
 
 echo "Sender address"
-ensure_sender_address | print_json
+SENDER="$(ensure_sender_address)"
+printf '%s\n' "$SENDER" | print_json
 
 TEMPLATE="$(ensure_front_template)"
 TEMPLATE_ID="$(json_get "$TEMPLATE" id)"

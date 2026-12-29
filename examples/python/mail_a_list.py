@@ -11,6 +11,7 @@ from printhq import (
     ensure_sender_address,
     idempotency_key,
     load_config,
+    poll_records_order,
     print_json,
     run_example,
 )
@@ -43,21 +44,11 @@ def main() -> None:
         },
     )
 
-    if order.get("status") in {"draft", "proofs_ready"}:
-        finished = ensure_order_proof(config, order["id"])
-        print_json("Proof", {"id": finished.get("id"), "status": finished.get("status")})
-        quote = api(config, "GET", f"/v1/orders/{order['id']}/quote")
-        print_json(
-            "Quote (amounts come from the API, not this repo)",
-            {
-                "quantity": quote.get("quantity"),
-                "unit_price_cents": quote.get("unit_price_cents"),
-                "total_cents": quote.get("total_cents"),
-                "shortfall_cents": quote.get("shortfall_cents"),
-            },
-        )
-        paid = api(config, "POST", f"/v1/orders/{order['id']}/submit", idempotency=idempotency_key("list-submit"))
-        print_json("Submitted", {"id": paid.get("id"), "status": paid.get("status")})
+    paid_list = poll_records_order(config, order["id"])
+    print_json(
+        "Records order after automatic proof and payment",
+        {"id": paid_list.get("id"), "status": paid_list.get("status"), "mail_date": paid_list.get("mail_date")},
+    )
 
     audience = ensure_audience(config, AUDIENCE_NAME, "Reusable sample audience for later mailings.")
     existing = api(config, "GET", f"/v1/audiences/{audience['id']}/contacts", query={"limit": 1})

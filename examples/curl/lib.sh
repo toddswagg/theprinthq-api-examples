@@ -67,6 +67,8 @@ print_json() {
   python3 -c '
 import json, sys
 raw = sys.stdin.read()
+if not raw.strip():
+    sys.exit(0)
 try:
     print(json.dumps(json.loads(raw), indent=2))
 except Exception:
@@ -121,13 +123,17 @@ ensure_sender_address() {
   existing="$(printf '%s' "$listed" | python3 -c '
 import json, sys
 rows = json.load(sys.stdin).get("data") or []
-print(next((r["id"] for r in rows if not r.get("archived_at")), rows[0]["id"] if rows else ""))
+active = [r for r in rows if not r.get("archived_at")]
+chosen = next((r for r in active if r.get("is_default")), active[0] if active else None)
+print(chosen["id"] if chosen else "")
 ')" || die "Could not read sender addresses."
   if [[ -n "$existing" ]]; then
     printf '%s' "$listed" | python3 -c '
 import json, sys
 rows = json.load(sys.stdin).get("data") or []
-print(json.dumps(next((r for r in rows if not r.get("archived_at")), rows[0])))
+active = [r for r in rows if not r.get("archived_at")]
+chosen = next((r for r in active if r.get("is_default")), active[0] if active else None)
+print(json.dumps(chosen))
 ' || die "Could not read the existing sender address."
     return
   fi
@@ -138,8 +144,7 @@ print(json.dumps(next((r for r in rows if not r.get("archived_at")), rows[0])))
     "line1": "1200 Market Street",
     "city": "Portland",
     "state": "OR",
-    "zip": "97201",
-    "is_default": true
+    "zip": "97201"
   }'
 }
 
@@ -158,11 +163,7 @@ print(next((r["id"] for r in rows if str(r.get("name","")).lower() == "northwind
   document="$(python3 -c 'import json, pathlib, os; print(json.dumps(pathlib.Path(os.environ["ROOT"], "examples/sample-data/welcome-postcard.html").read_text()))')" \
     || die "Could not read the sample postcard HTML."
   if [[ -n "$existing" ]]; then
-    api PATCH "/v1/templates/${existing}" "{
-      \"document\": ${document},
-      \"required_vars\": [\"first_name\"],
-      \"substitutions\": {\"first_name\": \"friend\"}
-    }"
+    api GET "/v1/templates/${existing}"
     return
   fi
   api POST /v1/templates "{
@@ -231,6 +232,27 @@ poll_proof() {
     sleep 1
   done
   die "Proof ${proof_id} did not finish in time."
+}
+
+poll_records_order() {
+  local order_id="$1"
+  local i order status reason
+  for i in $(seq 1 90); do
+    order="$(api GET "/v1/orders/${order_id}")"
+    status="$(json_get "$order" status)"
+    case "$status" in
+      paid|processing|composing|print_ready|in_production|shipped|delivered)
+        printf '%s' "$order"
+        return
+        ;;
+      failed|cancelled)
+        reason="$(json_get "$order" failure_reason)"
+        die "Records order ${order_id} ${status}${reason:+: $reason}"
+        ;;
+    esac
+    sleep 1
+  done
+  die "Records order ${order_id} was not paid in time."
 }
 
 ensure_order_proof() {

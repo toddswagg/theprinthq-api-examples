@@ -17,6 +17,7 @@ import {
   ensureSenderAddress,
   idempotencyKey,
   loadConfig,
+  pollRecordsOrder,
   printJson,
   runExample,
 } from "./lib.js";
@@ -42,21 +43,12 @@ await runExample(async () => {
     recipient_count: order.recipient_count,
   });
 
-  if (order.status === "draft" || order.status === "proofs_ready") {
-    const finished = await ensureOrderProof(config, order.id);
-    printJson("Proof", { id: finished.id, status: finished.status });
-    const quote = await api(config, "GET", `/v1/orders/${order.id}/quote`);
-    printJson("Quote (amounts come from the API, not this repo)", {
-      quantity: quote.quantity,
-      unit_price_cents: quote.unit_price_cents,
-      total_cents: quote.total_cents,
-      shortfall_cents: quote.shortfall_cents,
-    });
-    const paid = await api(config, "POST", `/v1/orders/${order.id}/submit`, {
-      idempotency: idempotencyKey("list-submit"),
-    });
-    printJson("Submitted", { id: paid.id, status: paid.status });
-  }
+  const paidList = await pollRecordsOrder(config, order.id);
+  printJson("Records order after automatic proof and payment", {
+    id: paidList.id,
+    status: paidList.status,
+    mail_date: paidList.mail_date,
+  });
 
   const audience = await ensureAudience(
     config,

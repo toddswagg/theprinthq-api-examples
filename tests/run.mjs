@@ -91,6 +91,9 @@ await check("sample postcard follows published font rules", async () => {
   assert(html.includes('"Liberation Sans"'), "postcard must set Liberation Sans");
   assert(!/Times New Roman/i.test(html), "postcard should not use Times New Roman");
   assert(html.includes("position: absolute"), "postcard boxes must be absolutely positioned");
+  const cta = html.match(/\.cta \{[^}]*top:\s*([0-9.]+)in[^}]*height:\s*([0-9.]+)in/);
+  assert(cta, "postcard CTA box is missing");
+  assert(Number(cta[1]) + Number(cta[2]) <= 2.655, "CTA overlaps the opposite address band");
 });
 
 await check("Postman collection is v2.1 and grouped", async () => {
@@ -111,7 +114,34 @@ await check("Postman collection is v2.1 and grouped", async () => {
   assert(bodies.includes("Liberation Sans"), "Postman sample postcard is missing Liberation Sans");
   const names = collection.item[0].item.map((item) => item.name);
   assert(names.some((name) => /Find the sample postcard template/.test(name)), "Postman getting started should look up the sample template");
+  assert(names.some((name) => /Find an existing sender address/.test(name)), "Postman getting started should look up a sender");
   assert(names.some((name) => /Delete the webhook/.test(name)), "Postman getting started should delete the webhook");
+  assert(!names.some((name) => /Update the sample postcard template/.test(name)), "Postman should reuse the sample template unchanged");
+  const mailList = collection.item[0].item.find((item) => /Mail a list/.test(item.name));
+  assert(/draft/.test(mailList.request.description) && /Poll GET/.test(mailList.request.description), "Postman step 8 should describe records auto-pay");
+  for (const item of collection.item[0].item) {
+    const events = item.event || [];
+    const testExec = events.filter((event) => event.listen === "test").flatMap((event) => event.script?.exec || []).join("\n");
+    assert(/pm\.response\.code/.test(testExec), `${item.name} is missing a status assertion`);
+  }
+  const envKeys = new Set(environment.values.map((row) => row.key));
+  const walk = (items) => {
+    for (const item of items) {
+      if (item.item) walk(item.item);
+      const path = item.request?.url?.path || [];
+      const variables = item.request?.url?.variable || [];
+      for (const segment of path) {
+        if (typeof segment === "string" && segment.startsWith(":")) {
+          const key = segment.slice(1);
+          const defined = variables.some((row) => row.key === key && row.value);
+          assert(defined, `${item.name} path variable ${segment} is not defined`);
+          const envName = String(variables.find((row) => row.key === key)?.value || "").replace(/[{}]/g, "");
+          if (envName) assert(envKeys.has(envName) || envName === key, `${item.name} path variable ${segment} has no environment value`);
+        }
+      }
+    }
+  };
+  walk(collection.item);
   const orderCreate = requests.find((item) => item.name === "Create an order");
   if (orderCreate?.request?.body?.raw) {
     const body = JSON.parse(orderCreate.request.body.raw);
@@ -173,6 +203,12 @@ async function runJobs(label) {
         if (request.method === "GET" && /^\/v1\/orders\/rcp_/.test(request.path)) {
           throw new Error(`treated a recipient id as an order id: ${request.path}`);
         }
+        if (request.method === "PATCH" && /^\/v1\/templates\//.test(request.path)) {
+          throw new Error("examples should reuse an existing sample template unchanged");
+        }
+        if (request.method === "POST" && request.path === "/v1/sender_addresses" && request.body?.is_default) {
+          throw new Error("examples should not replace the account default sender");
+        }
       }
     });
   }
@@ -194,6 +230,17 @@ await check("curl prints a readable API error", async () => {
   assert(result.code !== 0, "expected curl failure");
   assert(!/Traceback/.test(result.stderr + result.stdout), result.stderr || result.stdout);
   assert(/failed/.test(result.stderr + result.stdout), result.stderr || result.stdout);
+  assert(!/Could not parse JSON response/.test(result.stderr + result.stdout), result.stderr || result.stdout);
+});
+
+await check("mail-a-list polls records orders instead of proofing them", async () => {
+  const recordsCreates = mock.requests.filter((row) => row.method === "POST" && row.path === "/v1/orders" && row.body?.records);
+  assert(recordsCreates.length > 0, "no records orders captured");
+  const recordsIds = [...mock.state.orders.values()].filter((order) => order.auto_pay).map((order) => order.id);
+  for (const orderId of recordsIds) {
+    const proofed = mock.requests.some((row) => row.method === "POST" && row.path === `/v1/orders/${orderId}/proofs`);
+    assert(!proofed, `records order ${orderId} should not be proofed by the example`);
+  }
 });
 
 await check("failed proof stops with a clear error", async () => {
@@ -223,4 +270,4 @@ if (failures.length) {
   console.error(`\n${failures.length} failed`);
   process.exit(1);
 }
-console.log(`\n${jobs.length * 2 + 9} checks passed`);
+console.log(`\n${jobs.length * 2 + 10} checks passed`);

@@ -21,11 +21,8 @@ STATUS="$(json_get "$ORDER" status)"
 echo "List order $ORDER_ID status=$STATUS"
 printf '%s\n' "$ORDER" | print_json
 
-if [[ "$STATUS" == "draft" || "$STATUS" == "proofs_ready" ]]; then
-  ensure_order_proof "$ORDER_ID" | print_json
-  api GET "/v1/orders/${ORDER_ID}/quote" | print_json
-  api POST "/v1/orders/${ORDER_ID}/submit" "" "$(idempotency_key)" | print_json
-fi
+PAID_LIST="$(poll_records_order "$ORDER_ID")"
+printf '%s\n' "$PAID_LIST" | print_json
 
 AUDIENCE="$(ensure_audience "Northwind welcome list" "Reusable sample audience for later mailings.")"
 AUDIENCE_ID="$(json_get "$AUDIENCE" id)"
@@ -44,5 +41,7 @@ REUSABLE="$(api POST /v1/orders "{
 }" "$(idempotency_key)")"
 REUSABLE_ID="$(json_get "$REUSABLE" id)"
 ensure_order_proof "$REUSABLE_ID" >/dev/null
-api GET "/v1/orders/${REUSABLE_ID}/quote" | print_json
-api POST "/v1/orders/${REUSABLE_ID}/submit" "" "$(idempotency_key)" | print_json
+QUOTE="$(api GET "/v1/orders/${REUSABLE_ID}/quote")"
+printf '%s\n' "$QUOTE" | print_json
+SUBMITTED="$(api POST "/v1/orders/${REUSABLE_ID}/submit" "" "$(idempotency_key)")"
+printf '%s\n' "$SUBMITTED" | print_json

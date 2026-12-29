@@ -14,7 +14,8 @@ if [[ -z "$ORDER_ID" ]]; then
   die "No orders found. Create one first, or set PRINTHQ_ORDER_ID."
 fi
 
-api GET "/v1/orders/${ORDER_ID}" | print_json
+ORDER="$(api GET "/v1/orders/${ORDER_ID}")"
+printf '%s\n' "$ORDER" | print_json
 RECIPIENTS="$(api GET "/v1/orders/${ORDER_ID}/recipients?limit=25")"
 printf '%s\n' "$RECIPIENTS" | print_json
 RECIPIENT_ID="${PRINTHQ_RECIPIENT_ID:-}"
@@ -23,6 +24,8 @@ if [[ -z "$RECIPIENT_ID" ]]; then
 print(rows[0]["id"] if rows else "")')" || die "Could not read order recipients."
 fi
 if [[ -n "$RECIPIENT_ID" ]]; then
-  api GET "/v1/recipients/${RECIPIENT_ID}" | print_json
-  api GET "/v1/recipients/${RECIPIENT_ID}/scans" | print_json
+  PIECE="$(api GET "/v1/recipients/${RECIPIENT_ID}")"
+  printf '%s\n' "$PIECE" | print_json
+  SCANS="$(api GET "/v1/recipients/${RECIPIENT_ID}/scans")"
+  printf '%s\n' "$SCANS" | print_json
 fi

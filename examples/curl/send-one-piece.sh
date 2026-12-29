@@ -29,5 +29,6 @@ if [[ "$OBJECT" != "recipient" || -z "$ORDER_ID" ]]; then
 fi
 echo "Created recipient $RECIPIENT_ID on order $ORDER_ID"
 printf '%s\n' "$CREATED" | print_json
-api GET "/v1/orders/${ORDER_ID}/recipients" | print_json
+RECIPIENTS="$(api GET "/v1/orders/${ORDER_ID}/recipients")"
+printf '%s\n' "$RECIPIENTS" | print_json
 echo "Cancel until the cutoff with POST /v1/recipients/${RECIPIENT_ID}/cancel"

@@ -21,7 +21,8 @@ CREATED="$(api POST /v1/webhooks "{
 }")"
 printf '%s\n' "$CREATED" | print_json
 WEBHOOK_ID="$(json_get "$CREATED" id)"
-api POST "/v1/webhooks/${WEBHOOK_ID}/test" | print_json
+TEST="$(api POST "/v1/webhooks/${WEBHOOK_ID}/test")"
+printf '%s\n' "$TEST" | print_json
 echo "Store the signing secret. Verify PrintHQ-Signature over timestamp.raw_body with HMAC-SHA256."
 echo "webhook.test events have no id."
 if [[ "${PRINTHQ_KEEP_WEBHOOK:-}" == "true" ]]; then

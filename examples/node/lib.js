@@ -89,7 +89,8 @@ export async function api(config, method, path, { body, idempotency, query } = {
 
 export async function ensureSenderAddress(config) {
   const listed = await api(config, "GET", "/v1/sender_addresses");
-  const existing = (listed.data || []).find((row) => !row.archived_at) || listed.data?.[0];
+  const rows = (listed.data || []).filter((row) => !row.archived_at);
+  const existing = rows.find((row) => row.is_default) || rows[0];
   if (existing) return existing;
   return api(config, "POST", "/v1/sender_addresses", {
     body: {
@@ -100,7 +101,6 @@ export async function ensureSenderAddress(config) {
       city: "Portland",
       state: "OR",
       zip: "97201",
-      is_default: true,
     },
   });
 }
@@ -125,15 +125,7 @@ export async function ensureFrontTemplate(config) {
     required_vars: ["first_name"],
     substitutions: { first_name: "friend" },
   };
-  if (existing) {
-    return api(config, "PATCH", `/v1/templates/${existing.id}`, {
-      body: {
-        document: POSTCARD_HTML,
-        required_vars: ["first_name"],
-        substitutions: { first_name: "friend" },
-      },
-    });
-  }
+  if (existing) return api(config, "GET", `/v1/templates/${existing.id}`);
   return api(config, "POST", "/v1/templates", { body });
 }
 
@@ -180,6 +172,31 @@ export function assertProofOk(proof) {
         .join("; ")}`,
     );
   }
+}
+
+const PAID_STATUSES = new Set([
+  "paid",
+  "processing",
+  "composing",
+  "print_ready",
+  "in_production",
+  "shipped",
+  "delivered",
+]);
+const FAILED_STATUSES = new Set(["failed", "cancelled"]);
+
+export async function pollRecordsOrder(config, orderId, { attempts = 90, delayMs = 1000 } = {}) {
+  for (let i = 0; i < attempts; i += 1) {
+    const order = await api(config, "GET", `/v1/orders/${orderId}`);
+    if (PAID_STATUSES.has(order.status)) return order;
+    if (FAILED_STATUSES.has(order.status)) {
+      throw new Error(
+        `Records order ${orderId} ${order.status}${order.failure_reason ? `: ${order.failure_reason}` : "."}`,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
+  throw new Error(`Records order ${orderId} was not paid in time.`);
 }
 
 export async function ensureOrderProof(config, orderId) {

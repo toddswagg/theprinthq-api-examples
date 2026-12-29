@@ -100,7 +100,8 @@ def api(
 def ensure_sender_address(config: dict[str, Any]) -> dict[str, Any]:
     listed = api(config, "GET", "/v1/sender_addresses")
     rows = listed.get("data") or []
-    existing = next((row for row in rows if not row.get("archived_at")), rows[0] if rows else None)
+    active = [row for row in rows if not row.get("archived_at")]
+    existing = next((row for row in active if row.get("is_default")), active[0] if active else None)
     if existing:
         return existing
     return api(
@@ -115,7 +116,6 @@ def ensure_sender_address(config: dict[str, Any]) -> dict[str, Any]:
             "city": "Portland",
             "state": "OR",
             "zip": "97201",
-            "is_default": True,
         },
     )
 
@@ -133,16 +133,7 @@ def ensure_front_template(config: dict[str, Any]) -> dict[str, Any]:
         return api(config, "GET", f"/v1/templates/{config['front_template_id']}")
     existing = _find_by_name(config, "/v1/templates", TEMPLATE_NAME)
     if existing:
-        return api(
-            config,
-            "PATCH",
-            f"/v1/templates/{existing['id']}",
-            body={
-                "document": POSTCARD_HTML,
-                "required_vars": ["first_name"],
-                "substitutions": {"first_name": "friend"},
-            },
-        )
+        return api(config, "GET", f"/v1/templates/{existing['id']}")
     return api(
         config,
         "POST",
@@ -206,6 +197,30 @@ def poll_proof(config: dict[str, Any], proof_id: str, attempts: int = 90, delay:
             return proof
         time.sleep(delay)
     raise SystemExit(f"Proof {proof_id} did not finish in time.")
+
+
+PAID_STATUSES = {
+    "paid",
+    "processing",
+    "composing",
+    "print_ready",
+    "in_production",
+    "shipped",
+    "delivered",
+}
+FAILED_STATUSES = {"failed", "cancelled"}
+
+
+def poll_records_order(config: dict[str, Any], order_id: str, attempts: int = 90, delay: float = 1.0) -> dict[str, Any]:
+    for _ in range(attempts):
+        order = api(config, "GET", f"/v1/orders/{order_id}")
+        if order.get("status") in PAID_STATUSES:
+            return order
+        if order.get("status") in FAILED_STATUSES:
+            reason = order.get("failure_reason")
+            raise SystemExit(f"Records order {order_id} {order.get('status')}{': ' + reason if reason else '.'}")
+        time.sleep(delay)
+    raise SystemExit(f"Records order {order_id} was not paid in time.")
 
 
 def ensure_order_proof(config: dict[str, Any], order_id: str) -> dict[str, Any]:

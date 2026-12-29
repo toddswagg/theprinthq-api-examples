@@ -64,7 +64,7 @@ Sample recipients are fictional businesses and households. They are not real cus
 | Track delivery | [`examples/curl/track-delivery.sh`](examples/curl/track-delivery.sh) | [`examples/node/track-delivery.js`](examples/node/track-delivery.js) | [`examples/python/track_delivery.py`](examples/python/track_delivery.py) |
 | Receive and verify webhooks | [`examples/curl/webhooks.sh`](examples/curl/webhooks.sh) | [`examples/node/webhooks.js`](examples/node/webhooks.js) | [`examples/python/webhooks.py`](examples/python/webhooks.py) |
 
-Mail-a-list uses `records` first, then shows the reusable `audience_id` path: reuse or create an audience, add contacts if needed, proof, quote, and submit. If a proof fails, the example stops and prints the proof issues.
+Mail-a-list uses `records` first. That create call returns a `draft`; the API then proofs and pays the order automatically, so the example polls `GET /v1/orders/{id}` until the order is paid or clearly failed. The reusable `audience_id` path still proofs, quotes, and submits. If a proof fails, the example stops and prints the proof issues.
 
 The sample postcard uses `"Liberation Sans"` and the layout rules in the [published design prompts](https://app.theprinthq.com/v1/templates/design_prompts?format=markdown).
 
@@ -108,7 +108,7 @@ Import:
 - [`postman/ThePrintHQ.postman_collection.json`](postman/ThePrintHQ.postman_collection.json)
 - [`postman/ThePrintHQ.postman_environment.json`](postman/ThePrintHQ.postman_environment.json)
 
-Set `apiKey` in the environment. Leave `allowLive` as `false` unless you intend to use a live key. Start with the **Getting started** folder, then use the grouped public operations. Getting started looks up the sample template before creating it, saves `order_id` from a `to` recipient, and deletes the webhook it creates.
+Set `apiKey` in the environment. Leave `allowLive` as `false` unless you intend to use a live key. Start with the **Getting started** folder, then use the grouped public operations. Getting started reuses an existing sender and sample template, saves `order_id` from a `to` recipient, and deletes the webhook it creates. After a `records` create, poll the order until it is paid.
 
 Regenerate both files from the checked-in spec:
 

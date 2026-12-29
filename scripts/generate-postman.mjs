@@ -90,6 +90,17 @@ function exampleForOperation(path, method, schema) {
   if (method === "patch" && path === "/v1/orders/{id}") {
     return { description: "Updated sample order" };
   }
+  if (method === "post" && path === "/v1/sender_addresses") {
+    return {
+      label: "Head office",
+      name: "Front desk",
+      company: "Northwind Dental",
+      line1: "1200 Market Street",
+      city: "Portland",
+      state: "OR",
+      zip: "97201",
+    };
+  }
   return sanitize(exampleFromSchema(schema) || {});
 }
 
@@ -219,11 +230,34 @@ function gettingStarted() {
         ...(body ? [{ key: "Content-Type", value: "application/json" }] : []),
         ...(extra.idempotent ? [{ key: "Idempotency-Key", value: "{{$guid}}" }] : []),
       ],
-      url: { raw: `{{baseUrl}}${path}`, host: ["{{baseUrl}}"], path: path.split("/").filter(Boolean) },
+      url: {
+        raw: `{{baseUrl}}${path}`,
+        host: ["{{baseUrl}}"],
+        path: path.split("/").filter(Boolean),
+        variable: [...path.matchAll(/:([A-Za-z0-9_]+)/g)].map((match) => ({
+          key: match[1],
+          value: `{{${match[1]}}}`,
+        })),
+      },
       description,
       ...(body ? { body: { mode: "raw", raw: JSON.stringify(body, null, 2), options: { raw: { language: "json" } } } } : {}),
       ...(extra.noAuth ? { auth: { type: "noauth" } } : {}),
     },
+    event: [
+      {
+        listen: "test",
+        script: {
+          type: "text/javascript",
+          exec: extra.skipStatus
+            ? ["// Status is asserted only when the request is sent."]
+            : [
+                `pm.test(${JSON.stringify(name + " returns a success status")}, function () {`,
+                "  pm.expect(pm.response.code).to.be.within(200, 299);",
+                "});",
+              ],
+        },
+      },
+    ],
     response: [],
   });
 
@@ -246,27 +280,97 @@ function gettingStarted() {
           description: "Public print-ready design prompts. No API key needed. Use these before you write HTML.",
           auth: { type: "noauth" },
         },
+        event: [
+          {
+            listen: "test",
+            script: {
+              type: "text/javascript",
+              exec: [
+                'pm.test("1. Fetch design prompts returns a success status", function () {',
+                "  pm.expect(pm.response.code).to.be.within(200, 299);",
+                "});",
+              ],
+            },
+          },
+        ],
         response: [],
       },
       mk("2. Retrieve the account", "GET", "/v1/account", "Confirms the key works and shows whether the request is in test or live mode."),
-      mk(
-        "3. Create a sender address",
-        "POST",
-        "/v1/sender_addresses",
-        "Every piece needs a return address. Sample data is fictional.",
-        {
-          label: "Head office",
-          name: "Front desk",
-          company: "Northwind Dental",
-          line1: "1200 Market Street",
-          city: "Portland",
-          state: "OR",
-          zip: "97201",
-          is_default: true,
-        },
-      ),
       {
-        name: "4. Find the sample postcard template",
+        name: "3. Find an existing sender address",
+        request: {
+          method: "GET",
+          header: [{ key: "Accept", value: "application/json" }],
+          url: {
+            raw: "{{baseUrl}}/v1/sender_addresses",
+            host: ["{{baseUrl}}"],
+            path: ["v1", "sender_addresses"],
+          },
+          description: "Reuse an existing return address. Do not create a new default if the account already has one.",
+        },
+        event: [
+          {
+            listen: "test",
+            script: {
+              type: "text/javascript",
+              exec: [
+                'pm.test("3. Find an existing sender address returns a success status", function () {',
+                "  pm.expect(pm.response.code).to.be.within(200, 299);",
+                "});",
+                "const json = pm.response.json();",
+                "const rows = (json.data || []).filter((row) => !row.archived_at);",
+                "const chosen = rows.find((row) => row.is_default) || rows[0];",
+                "if (chosen) pm.environment.set('senderAddressId', chosen.id);",
+                "else pm.environment.unset('senderAddressId');",
+              ],
+            },
+          },
+        ],
+        response: [],
+      },
+      {
+        ...mk(
+          "4. Create a sender address",
+          "POST",
+          "/v1/sender_addresses",
+          "Creates a return address only when the account has none. The body does not set is_default, so a rerun cannot replace the account default.",
+          {
+            label: "Head office",
+            name: "Front desk",
+            company: "Northwind Dental",
+            line1: "1200 Market Street",
+            city: "Portland",
+            state: "OR",
+            zip: "97201",
+          },
+        ),
+        event: [
+          {
+            listen: "prerequest",
+            script: {
+              type: "text/javascript",
+              exec: [
+                "if (pm.environment.get('senderAddressId')) {",
+                "  pm.execution.skipRequest();",
+                "}",
+              ],
+            },
+          },
+          {
+            listen: "test",
+            script: {
+              type: "text/javascript",
+              exec: [
+                'pm.test("4. Create a sender address returns a success status", function () {',
+                "  pm.expect(pm.response.code).to.be.within(200, 299);",
+                "});",
+              ],
+            },
+          },
+        ],
+      },
+      {
+        name: "5. Find the sample postcard template",
         request: {
           method: "GET",
           header: [{ key: "Accept", value: "application/json" }],
@@ -288,6 +392,9 @@ function gettingStarted() {
             script: {
               type: "text/javascript",
               exec: [
+                'pm.test("5. Find the sample postcard template returns a success status", function () {',
+                "  pm.expect(pm.response.code).to.be.within(200, 299);",
+                "});",
                 "const json = pm.response.json();",
                 "const match = (json.data || []).find((row) => String(row.name || '').toLowerCase() === 'northwind welcome postcard');",
                 "if (match) pm.environment.set('templateId', match.id);",
@@ -300,10 +407,10 @@ function gettingStarted() {
       },
       {
         ...mk(
-          "5. Create a postcard template",
+          "6. Create a postcard template",
           "POST",
           "/v1/templates",
-          "Creates a sample front if step 4 found none. The HTML uses Liberation Sans and the published postcard print rules. Check a real design with POST /v1/templates/preflight before the first live order.",
+          "Creates a sample front if step 5 found none. Reuse an existing sample template unchanged. The HTML uses Liberation Sans and the published postcard print rules. Check a real design with POST /v1/templates/preflight before the first live order.",
           {
             name: "Northwind welcome postcard",
             piece_type: "postcard",
@@ -324,30 +431,18 @@ function gettingStarted() {
               ],
             },
           },
+          {
+            listen: "test",
+            script: {
+              type: "text/javascript",
+              exec: [
+                'pm.test("6. Create a postcard template returns a success status", function () {',
+                "  pm.expect(pm.response.code).to.be.within(200, 299);",
+                "});",
+              ],
+            },
+          },
         ],
-      },
-      {
-        name: "6. Update the sample postcard template",
-        request: {
-          method: "PATCH",
-          header: [
-            { key: "Accept", value: "application/json" },
-            { key: "Content-Type", value: "application/json" },
-          ],
-          url: {
-            raw: "{{baseUrl}}/v1/templates/:templateId",
-            host: ["{{baseUrl}}"],
-            path: ["v1", "templates", ":templateId"],
-            variable: [{ key: "templateId", value: "{{templateId}}" }],
-          },
-          description: "Writes the current sample HTML onto the reused template so a rerun picks up print-rule fixes.",
-          body: {
-            mode: "raw",
-            raw: JSON.stringify({ document: postcard }, null, 2),
-            options: { raw: { language: "json" } },
-          },
-        },
-        response: [],
       },
       mk(
         "7. Send one piece from a CRM",
@@ -366,7 +461,7 @@ function gettingStarted() {
         "8. Mail a list",
         "POST",
         "/v1/orders",
-        "Recommended for a list you already have: POST /v1/orders with `records` (up to 500). The order is proofed and paid for you. Look up current prices with GET /v1/products or GET /v1/orders/{id}/quote.",
+        "Recommended for a list you already have: POST /v1/orders with `records` (up to 500). The create call returns a draft. The API then proofs and pays that order automatically. Poll GET /v1/orders/{id} until it is paid or clearly failed. Do not start your own proof, quote, or submit on a records order. Look up current prices with GET /v1/products.",
         {
           front_template_id: "{{templateId}}",
           mail_class: "first_class",
@@ -411,6 +506,19 @@ function gettingStarted() {
           },
           description: "Removes the webhook created in the previous step so a rerun does not leave unused endpoints behind.",
         },
+        event: [
+          {
+            listen: "test",
+            script: {
+              type: "text/javascript",
+              exec: [
+                'pm.test("12. Delete the webhook returns a success status", function () {',
+                "  pm.expect(pm.response.code).to.be.within(200, 299);",
+                "});",
+              ],
+            },
+          },
+        ],
         response: [],
       },
     ],

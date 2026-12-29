@@ -21,7 +21,10 @@ PY
   api POST "/v1/audiences/${AUDIENCE_ID}/contacts" "$CONTACTS" >/dev/null
 fi
 
-api GET "/v1/audiences/${AUDIENCE_ID}/validation_quote" | print_json
-api POST "/v1/audiences/${AUDIENCE_ID}/validate" | print_json
-api GET "/v1/audiences/${AUDIENCE_ID}/contacts?limit=25" | print_json
+QUOTE="$(api GET "/v1/audiences/${AUDIENCE_ID}/validation_quote")"
+printf '%s\n' "$QUOTE" | print_json
+CHECKED="$(api POST "/v1/audiences/${AUDIENCE_ID}/validate")"
+printf '%s\n' "$CHECKED" | print_json
+CONTACTS_OUT="$(api GET "/v1/audiences/${AUDIENCE_ID}/contacts?limit=25")"
+printf '%s\n' "$CONTACTS_OUT" | print_json
 echo 'An order mails every contact that is not undeliverable. To test a returned piece in test mode, put "return to sender" in mail_address_line1.'
